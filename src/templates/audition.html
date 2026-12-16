@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% set active_page = "audition" %}
+{% block title %}Audition — Voxyrn{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div class="page-header-left">
+    <h2 class="page-title">INDUS voice audition</h2>
+    <p class="page-sub">Kokoro v1.0 fleet voices + Commander Chatterbox (AFZAL V2). One active stream. Stop cancels immediately.</p>
+  </div>
+</div>
+
+<div class="panel">
+  <p class="field-hint" id="readyNote">Checking local models…</p>
+  <div class="form-grid">
+    <div class="form-group">
+      <label for="agent">Agent / voice</label>
+      <select id="agent"></select>
+    </div>
+    <div class="form-group">
+      <label for="variant">Commander reference</label>
+      <select id="variant">
+        <option value="natural" selected>Natural (default)</option>
+        <option value="authority">Authority</option>
+        <option value="calm">Calm</option>
+        <option value="cinematic">Cinematic</option>
+      </select>
+      <div class="field-hint">Commander AFZAL reference. Default is Natural for status lines.</div>
+    </div>
+    <div class="form-group">
+      <label for="speed">Kokoro speed</label>
+      <input id="speed" type="number" min="0.8" max="1.3" step="0.05" value="1.10" />
+    </div>
+    <div class="form-group">
+      <label for="pauseMs">Sentence pause (ms)</label>
+      <input id="pauseMs" type="number" min="80" max="800" step="10" value="120" />
+    </div>
+  </div>
+  <div class="form-group">
+    <label for="text">Line</label>
+    <textarea id="text" rows="3">Hi, this is Ashley with Indus Transports. Am I speaking with the owner or the dispatcher?</textarea>
+  </div>
+  <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center">
+    <button type="button" class="btn btn-primary" id="playBtn">Play audition</button>
+    <button type="button" class="btn btn-danger" id="stopBtn">Stop</button>
+    <span class="field-hint" id="identityNote"></span>
+  </div>
+  <p id="statusNote" class="field-hint" style="margin-top:.8rem"></p>
+  <audio id="player" controls style="width:100%;margin-top:8px"></audio>
+</div>
+
+<div class="panel">
+  <h3 class="panel-title" style="margin-top:0">Registry</h3>
+  <table class="data-table" id="registryTable">
+    <thead><tr><th>Agent</th><th>Engine</th><th>Voice ID</th><th>Ready</th><th>Missing</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let activeRequestId = null;
+let agents = [];
+
+function csrfHeaders() {
+  const token = document.querySelector('meta[name="csrf-token"]')?.content
+    || document.cookie.match(/(?:^|; )voxyrn_csrf=([^;]*)/)?.[1]
+    || "";
+  return token ? {"X-CSRF-Token": decodeURIComponent(token), "Content-Type": "application/json"} : {"Content-Type": "application/json"};
+}
+
+async function refreshStatus() {
+  const r = await fetch("/api/indus-voice/status");
+  const data = await r.json();
+  agents = data.agents || [];
+  const select = document.getElementById("agent");
+  select.innerHTML = agents.map(a => {
+    const mark = a.ready ? "" : " (unavailable)";
+    return `<option value="${a.agent}">${a.name} · ${a.voice_id}${mark}</option>`;
+  }).join("");
+  document.getElementById("speed").value = data.defaults?.speed ?? 1.10;
+  document.getElementById("pauseMs").value = data.defaults?.pauseMs ?? 120;
+  if (data.defaults?.commanderVariant) {
+    document.getElementById("variant").value = data.defaults.commanderVariant;
+  }
+  const readyBits = [];
+  readyBits.push(data.kokoroReady ? "Kokoro ready" : "Kokoro models missing");
+  readyBits.push(data.nanoReady ? "Chatterbox Nano ready" : "Chatterbox Nano not provisioned");
+  document.getElementById("readyNote").textContent = readyBits.join(" · ");
+  const body = document.querySelector("#registryTable tbody");
+  body.innerHTML = agents.map(a => `<tr>
+    <td>${a.name}</td>
+    <td>${a.engine}</td>
+    <td><code>${a.voice_id}</code></td>
+    <td>${a.ready ? "yes" : "no"}</td>
+    <td>${(a.missing || []).join("; ") || "—"}</td>
+  </tr>`).join("");
+  updateIdentity();
+}
+
+function updateIdentity() {
+  const agent = agents.find(a => a.agent === document.getElementById("agent").value);
+  if (!agent) return;
+  document.getElementById("identityNote").textContent =
+    `Fixed identity: ${agent.voice_id} (${agent.engine})`;
+  document.getElementById("variant").disabled = agent.agent !== "commander";
+}
+
+document.getElementById("agent").addEventListener("change", updateIdentity);
+
+document.getElementById("playBtn").addEventListener("click", async () => {
+  const player = document.getElementById("player");
+  player.removeAttribute("src");
+  player.load();
+  document.getElementById("statusNote").textContent = "Synthesizing…";
+  const body = {
+    agent: document.getElementById("agent").value,
+    text: document.getElementById("text").value,
+    speed: Number(document.getElementById("speed").value),
+    pauseMs: Number(document.getElementById("pauseMs").value),
+    variant: document.getElementById("variant").value,
+  };
+  const r = await fetch("/api/indus-voice/audition", {
+    method: "POST",
+    headers: csrfHeaders(),
+    body: JSON.stringify(body),
+  });
+  const data = await r.json();
+  activeRequestId = data.requestId || null;
+  if (!data.ok) {
+    document.getElementById("statusNote").textContent =
+      (data.note || "Unavailable") + (data.text ? "\n\nText: " + data.text : "");
+    return;
+  }
+  document.getElementById("statusNote").textContent =
+    `${data.note || ""} · synth ${data.synthMs} ms · RTF ${data.rtf}`;
+  if (data.audio) {
+    player.src = data.audio;
+    player.play().catch(() => {});
+  }
+});
+
+document.getElementById("stopBtn").addEventListener("click", async () => {
+  const player = document.getElementById("player");
+  player.pause();
+  player.removeAttribute("src");
+  player.load();
+  await fetch("/api/indus-voice/stop", {
+    method: "POST",
+    headers: csrfHeaders(),
+    body: JSON.stringify({ requestId: activeRequestId }),
+  });
+  document.getElementById("statusNote").textContent = "Stopped.";
+});
+
+refreshStatus().catch(err => {
+  document.getElementById("readyNote").textContent = "Could not load voice status: " + err;
+});
+</script>
+{% endblock %}

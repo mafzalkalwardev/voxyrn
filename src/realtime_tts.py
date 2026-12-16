@@ -564,11 +564,17 @@ def _kokoro_synthesize(
     sentence_pause: float = 0.30,
     clause_pause: float = 0.16,
 ) -> tuple[np.ndarray, int]:
+    try:
+        from src.indus_voice.registry import kokoro_lang_for
+
+        lang = kokoro_lang_for(voice_name)
+    except Exception:
+        lang = "en-us"
     samples, rate = kokoro.create(
         text,
         voice=voice_name,
         speed=speed,
-        lang="en-us",
+        lang=lang,
         sentence_pause=sentence_pause,
         clause_pause=clause_pause,
     )

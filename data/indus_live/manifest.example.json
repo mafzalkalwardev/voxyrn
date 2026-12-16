@@ -1,0 +1,73 @@
+{
+  "kokoro": {
+    "revision": "v1.0",
+    "license": "Apache-2.0",
+    "path": "kokoro",
+    "files": {
+      "kokoro-v1.0.onnx": "REPLACE_WITH_SHA256",
+      "voices-v1.0.bin": "REPLACE_WITH_SHA256"
+    }
+  },
+  "nano": {
+    "revision": "turbo-nano",
+    "license": "REPLACE",
+    "path": "nano",
+    "files": {}
+  },
+  "afzal-v2": {
+    "revision": "approved-natural",
+    "license": "private",
+    "path": "private/afzal-v2",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "afzal-v2-natural": {
+    "revision": "approved",
+    "license": "private",
+    "path": "private/afzal-v2-natural",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "afzal-v2-authority": {
+    "revision": "approved",
+    "license": "private",
+    "path": "private/afzal-v2-authority",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "afzal-v2-calm": {
+    "revision": "approved",
+    "license": "private",
+    "path": "private/afzal-v2-calm",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "afzal-v2-cinematic": {
+    "revision": "approved",
+    "license": "private",
+    "path": "private/afzal-v2-cinematic",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "nicole-expressive": {
+    "revision": "approved",
+    "license": "private",
+    "path": "private/nicole-expressive",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  },
+  "nicole-v2": {
+    "revision": "experimental",
+    "license": "private",
+    "path": "private/nicole-v2",
+    "files": {
+      "reference.enc": "REPLACE_WITH_SHA256"
+    }
+  }
+}

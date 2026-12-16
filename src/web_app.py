@@ -645,6 +645,49 @@ async def voices_page(request: Request):
     return templates.TemplateResponse(request, "voices.html", {"voices": rows})
 
 
+@app.get("/audition", response_class=HTMLResponse)
+async def audition_page(request: Request):
+    """INDUS Ops offline voice audition (Kokoro fleet + Commander Nano)."""
+    return templates.TemplateResponse(request, "audition.html", {})
+
+
+@app.get("/api/indus-voice/status")
+async def api_indus_voice_status():
+    from src.indus_voice.service import get_voice_service
+
+    return get_voice_service().status()
+
+
+@app.post("/api/indus-voice/audition")
+async def api_indus_voice_audition(request: Request):
+    from src.indus_voice.service import get_voice_service
+
+    body = await request.json()
+    result = await asyncio.to_thread(
+        get_voice_service().audition,
+        agent=str(body.get("agent") or "support"),
+        text=str(body.get("text") or ""),
+        speed=float(body.get("speed") or 1.10),
+        pause_ms=int(body.get("pauseMs") or body.get("pause_ms") or 120),
+        variant=str(body.get("variant") or "natural"),
+        style=str(body.get("style") or "professional"),
+    )
+    status = 200 if result.ok or result.status in {"unavailable", "cancelled"} else 500
+    return JSONResponse(status_code=status, content=result.to_dict())
+
+
+@app.post("/api/indus-voice/stop")
+async def api_indus_voice_stop(request: Request):
+    from src.indus_voice.service import get_voice_service
+
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return get_voice_service().stop(str(body.get("requestId") or "") or None)
+
+
 @app.get("/api/scripts")
 async def api_scripts():
     from src.script_engine import active_script_id, load_scripts

@@ -1,0 +1,35 @@
+{
+  "piper_stock": {
+    "length_scale": 1.07,
+    "noise_scale": 0.5,
+    "noise_w_scale": 0.92,
+    "sentence_gap_s": 0.16,
+    "debreath": false,
+    "duration_s": 16.86,
+    "synth_s": 1.08,
+    "wav": "piper_stock.wav",
+    "web": "piper_stock_web.wav"
+  },
+  "piper_less_breath": {
+    "length_scale": 1.05,
+    "noise_scale": 0.28,
+    "noise_w_scale": 0.55,
+    "sentence_gap_s": 0.09,
+    "debreath": true,
+    "duration_s": 16.02,
+    "synth_s": 1.43,
+    "wav": "piper_less_breath.wav",
+    "web": "piper_less_breath_web.wav"
+  },
+  "piper_deeper_calm": {
+    "length_scale": 1.12,
+    "noise_scale": 0.22,
+    "noise_w_scale": 0.48,
+    "sentence_gap_s": 0.08,
+    "debreath": true,
+    "duration_s": 16.29,
+    "synth_s": 1.77,
+    "wav": "piper_deeper_calm.wav",
+    "web": "piper_deeper_calm_web.wav"
+  }
+}

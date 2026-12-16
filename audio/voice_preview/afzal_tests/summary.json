@@ -1,0 +1,61 @@
+[
+  {
+    "agent": "commander",
+    "variant": "natural",
+    "identity": "afzal-v2",
+    "ok": false,
+    "status": "error",
+    "missing": [
+      "RuntimeError"
+    ],
+    "file": null,
+    "note": "Synthesis failed for identity 'afzal-v2'. Text kept for reading."
+  },
+  {
+    "agent": "commander",
+    "variant": "authority",
+    "identity": "afzal-v2",
+    "ok": false,
+    "status": "error",
+    "missing": [
+      "RuntimeError"
+    ],
+    "file": null,
+    "note": "Synthesis failed for identity 'afzal-v2'. Text kept for reading."
+  },
+  {
+    "agent": "commander",
+    "variant": "calm",
+    "identity": "afzal-v2",
+    "ok": false,
+    "status": "error",
+    "missing": [
+      "RuntimeError"
+    ],
+    "file": null,
+    "note": "Synthesis failed for identity 'afzal-v2'. Text kept for reading."
+  },
+  {
+    "agent": "commander",
+    "variant": "cinematic",
+    "identity": "afzal-v2",
+    "ok": false,
+    "status": "error",
+    "missing": [
+      "RuntimeError"
+    ],
+    "file": null,
+    "note": "Synthesis failed for identity 'afzal-v2'. Text kept for reading."
+  },
+  {
+    "agent": "support",
+    "variant": null,
+    "identity": "af_nicole",
+    "ok": true,
+    "status": "ok",
+    "missing": [],
+    "file": "C:\\Users\\Administrator\\Desktop\\voxyrn\\audio\\voice_preview\\afzal_tests\\05_kokoro_support_af_nicole.wav",
+    "note": "Identity fixed: af_nicole. Speed 1.10\u00d7, pause 120 ms.",
+    "bytes": 317100
+  }
+]

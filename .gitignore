@@ -3,6 +3,7 @@
 !.env.example
 dialer_config.json
 .venv/
+.venv-chatterbox/
 rust/target/
 venv/
 __pycache__/
@@ -30,6 +31,11 @@ installer/output/
 
 # Local contact lists, generated scripts, and call audio can contain PII.
 data/*
+!data/indus_live/
+data/indus_live/**
+!data/indus_live/manifest.example.json
+!data/indus_live/README.md
+!data/indus_live/VPS_COPY_MAP.md
 audio/scripts/
 audio/voicemails/
 *.wav
@@ -40,3 +46,8 @@ models/piper/*.onnx.json
 models/llm/
 models/stt/
 models/kokoro/
+
+# INDUS Ops encrypted private references (never commit).
+private/
+*.enc
+**/live.key

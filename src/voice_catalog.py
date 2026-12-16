@@ -45,13 +45,26 @@ SPANISH_PIPER = (
     VoiceChoice("piper", "es_MX-claude-high", "es", "Spanish, Mexico, female, Claude, high"),
 )
 # Kokoro ids inside voices-v1.0.bin. The bin is downloaded, not committed.
+# Includes the INDUS Ops English fleet identities (see src/indus_voice/registry.py).
 ENGLISH_KOKORO = (
-    VoiceChoice("kokoro", "af_heart", "en", "English, US, Heart"),
-    VoiceChoice("kokoro", "af_bella", "en", "English, US, Bella"),
-    VoiceChoice("kokoro", "am_adam", "en", "English, US, Adam"),
-    VoiceChoice("kokoro", "am_michael", "en", "English, US, Michael"),
-    VoiceChoice("kokoro", "bf_emma", "en", "English, UK, Emma"),
-    VoiceChoice("kokoro", "bm_george", "en", "English, UK, George"),
+    VoiceChoice("kokoro", "af_heart", "en", "English, US, Heart (Inquiries)"),
+    VoiceChoice("kokoro", "af_nova", "en", "English, US, Nova (SEO)"),
+    VoiceChoice("kokoro", "af_bella", "en", "English, US, Bella (Marketing)"),
+    VoiceChoice("kokoro", "af_aoede", "en", "English, US, Aoede (Content)"),
+    VoiceChoice("kokoro", "af_kore", "en", "English, US, Kore (Translator)"),
+    VoiceChoice("kokoro", "af_sarah", "en", "English, US, Sarah (CRM)"),
+    VoiceChoice("kokoro", "af_nicole", "en", "English, US, Nicole (Support)"),
+    VoiceChoice("kokoro", "am_adam", "en", "English, US, Adam (Leads)"),
+    VoiceChoice("kokoro", "am_michael", "en", "English, US, Michael (Backup)"),
+    VoiceChoice("kokoro", "am_fenrir", "en", "English, US, Fenrir (Security)"),
+    VoiceChoice("kokoro", "am_echo", "en", "English, US, Echo (DevOps)"),
+    VoiceChoice("kokoro", "am_onyx", "en", "English, US, Onyx (Competitor)"),
+    VoiceChoice("kokoro", "bf_emma", "en", "English, UK, Emma (Mailforge)"),
+    VoiceChoice("kokoro", "bf_alice", "en", "English, UK, Alice (Scheduler)"),
+    VoiceChoice("kokoro", "bf_isabella", "en", "English, UK, Isabella (Analytics)"),
+    VoiceChoice("kokoro", "bm_daniel", "en", "English, UK, Daniel (Monitor)"),
+    VoiceChoice("kokoro", "bm_george", "en", "English, UK, George (Reports)"),
+    VoiceChoice("kokoro", "bm_lewis", "en", "English, UK, Lewis (Invoice)"),
 )
 SPANISH_KOKORO = (
     VoiceChoice("kokoro", "ef_dora", "es", "Spanish, Dora"),
