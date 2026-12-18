@@ -453,6 +453,73 @@ def check_auto_audio_route(loopback_device: Optional[str] = None) -> CheckResult
         return CheckResult("Auto Audio Route", "warn", f"Auto audio route check error: {exc}")
 
 
+def check_company_name() -> CheckResult:
+    name = os.getenv("COMPANY_NAME", "").strip()
+    if not name:
+        config_file = BASE_DIR / "dialer_config.json"
+        if config_file.exists():
+            import json
+
+            try:
+                name = str(json.loads(config_file.read_text(encoding="utf-8")).get("company_name") or "").strip()
+            except Exception:
+                name = ""
+    if not name:
+        return CheckResult("Company Name", "fail", "COMPANY_NAME is required before a live run")
+    return CheckResult("Company Name", "ok", f"Company name configured: {name}")
+
+
+def check_opening_template() -> CheckResult:
+    from src.compliance import opening_template, recording_mode, validate_opening_template
+
+    errors = validate_opening_template(opening_template(), recording_on=recording_mode() != "off")
+    if errors:
+        return CheckResult("Opening Template", "fail", "; ".join(errors))
+    return CheckResult("Opening Template", "ok", "Mandatory AI opening template is valid")
+
+
+def check_dnc_list() -> CheckResult:
+    from src.compliance import dnc_list_stale, national_dnc_imported_at
+
+    require = os.getenv("REQUIRE_DNC_LIST", "true").strip().lower() in {"1", "true", "yes", "on"}
+    stamp = national_dnc_imported_at()
+    if not stamp:
+        status = "fail" if require else "warn"
+        return CheckResult("DNC List", status, "No National/internal DNC list imported yet")
+    if dnc_list_stale(31):
+        status = "fail" if require else "warn"
+        return CheckResult("DNC List", status, f"DNC list last imported {stamp} (older than 31 days)")
+    return CheckResult("DNC List", "ok", f"DNC list imported at {stamp}")
+
+
+def check_consent_columns(contacts_file: Optional[Path] = None) -> CheckResult:
+    from src.contacts import contacts_have_consent_columns
+
+    path = contacts_file or Path(os.getenv("CONTACTS_FILE", str(BASE_DIR / "data" / "contacts.xlsx")))
+    path = Path(path)
+    if not path.exists():
+        return CheckResult("Consent Columns", "fail", f"Contacts file not found: {path.name}")
+    if not contacts_have_consent_columns(str(path)):
+        return CheckResult(
+            "Consent Columns",
+            "fail",
+            "Contacts file needs consent_type (and preferably consent_date, consent_source) columns",
+        )
+    return CheckResult("Consent Columns", "ok", "Contacts file includes consent columns")
+
+
+def check_compliance_ack() -> CheckResult:
+    from src.compliance import compliance_acknowledged
+
+    if not compliance_acknowledged():
+        return CheckResult(
+            "Compliance Acknowledgement",
+            "fail",
+            "Admin must accept the one-time compliance acknowledgement before live runs",
+        )
+    return CheckResult("Compliance Acknowledgement", "ok", "Compliance acknowledgement is on file")
+
+
 def check_rust_core() -> CheckResult:
     from src.rust_core import load_error, native_implementation, native_library_path
 
@@ -494,5 +561,10 @@ def run_all(
         check_piper_voice(),
         check_local_models(),
         check_callback_number(),
+        check_company_name(),
+        check_opening_template(),
+        check_dnc_list(),
+        check_consent_columns(contacts_file),
+        check_compliance_ack(),
         check_rust_core(),
     ]

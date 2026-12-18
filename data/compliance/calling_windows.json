@@ -1,0 +1,10 @@
+{
+  "default_start_hour": 8,
+  "default_end_hour": 21,
+  "note": "Windows may only be made stricter than 8:00–21:00 local. Edit state_overrides for stricter state rules. Holidays are operator-maintained YYYY-MM-DD dates.",
+  "state_overrides": {
+    "FL": {"start_hour": 8, "end_hour": 20},
+    "TX": {"start_hour": 9, "end_hour": 21}
+  },
+  "holidays": []
+}

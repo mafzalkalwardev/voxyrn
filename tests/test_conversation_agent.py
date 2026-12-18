@@ -101,14 +101,18 @@ def test_interruption_recovery_does_not_call_llm(mock_groq):
     assert reply == "You are right, go ahead. What were you saying?"
 
 
-def test_do_not_keep_calling_is_treated_as_dnc(mock_groq):
+def test_do_not_keep_calling_is_treated_as_dnc(mock_groq, monkeypatch):
     _, mock_client = mock_groq
     mock_client.chat.completions.create.return_value = _make_completion("unused")
+    monkeypatch.setattr("src.compliance.mark_opt_out", lambda *args, **kwargs: None)
     from src.conversation_agent import ConversationAgent
-    agent = ConversationAgent(api_key="test_key")
+    agent = ConversationAgent(api_key="test_key", contact_phone="+15555550100")
     reply = agent.respond_to("I'm not interested, please don't keep calling.")
     assert agent.state.interest_level == "DNC"
-    assert "do-not-call" in reply
+    assert any(
+        phrase in reply.lower()
+        for phrase in ("will not call", "remove you", "do-not-call", "do not call")
+    )
 
 
 def test_instant_playbook_answers_who_is_this_without_llm(mock_groq):

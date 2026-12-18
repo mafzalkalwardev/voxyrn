@@ -1,0 +1,4 @@
+{
+  "note": "Editable list of US states treated as all-party consent for call recording. Not legal advice.",
+  "states": ["CA", "CT", "FL", "IL", "MD", "MA", "MI", "MT", "NH", "PA", "WA"]
+}

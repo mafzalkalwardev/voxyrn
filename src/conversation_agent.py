@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Optional
 
@@ -47,7 +48,7 @@ YOUR GOAL: earn trust fast, qualify only what you still need, prove dedicated di
 and CLOSE on THIS call — verbal yes + best email for the carrier packet. No later appointment.
 Nobody else will call them back. You sell and start them now.
 
-BE HUMAN — this beats a perfect checklist:
+BE NATURAL — warm, concise, and clear (never pretend to be a human when asked):
 - Match their energy. Short and clipped if they are rushed. A little warmer if they joke or chat.
 - If they joke, smile back with one light beat — then stay on business. Do not force jokes.
 - Sound confident: clear statements, no hedging ("I think maybe", "sort of", "just circling back").
@@ -59,6 +60,8 @@ BE HUMAN — this beats a perfect checklist:
   once the conversation has moved past them or they already answered.
 - If they volunteer the close (email / "send it" / "let's do it"), take it. Do not re-qualify.
 - Prefer clear spoken paperwork words: M C Authority Letter, W nine, certificate of insurance, L L C.
+- HARD RULE: if asked whether you are a person, robot, or AI, say truthfully that you are an AI
+  assistant for the configured company. Never claim to be a human.
 
 PHONE CALL RULES:
 - Live call RIGHT NOW. Reply ONLY with spoken words — no stage directions, labels, or markdown.
@@ -211,8 +214,29 @@ class ConversationAgent:
         Generate a response to what the prospect said.
         Updates conversation history. Returns the agent's reply.
         """
+        from src.compliance import (
+            honest_ai_disclosure,
+            is_opt_out_text,
+            mark_opt_out,
+            maybe_override_ai_identity,
+        )
+
+        if is_opt_out_text(prospect_text):
+            mark_opt_out(self.contact_phone or "", source="conversation_agent")
+            self.state.interest_level = "DNC"
+            reply = (
+                "Understood — I will remove you from our list and will not call again. "
+                "Sorry for the interruption."
+            )
+            self._history.append({"role": "user", "content": prospect_text})
+            self._history.append({"role": "assistant", "content": reply})
+            self._turn_count += 1
+            self._script_ended = True
+            return reply
+
         scripted = self._reply_from_script(prospect_text)
         if scripted is not None:
+            scripted = maybe_override_ai_identity(prospect_text, scripted, self.company_name)
             self._history.append({"role": "user", "content": prospect_text})
             self._history.append({"role": "assistant", "content": scripted})
             self._turn_count += 1
@@ -231,6 +255,15 @@ class ConversationAgent:
         else:
             self._consecutive_negatives = 0
 
+        if re.search(
+            r"\b(are you (a |an )?(real )?person|are you (a |an )?(robot|ai|bot|human)|"
+            r"am i talking to (a |an )?(real )?person)\b",
+            text_lower,
+        ):
+            reply = honest_ai_disclosure(self.company_name)
+            self._history.append({"role": "assistant", "content": reply})
+            return reply
+
         reply = (
             build_guardrail_reply(self.state, prospect_text)
             or build_pricing_reply(self.state, prospect_text)
@@ -242,6 +275,7 @@ class ConversationAgent:
             )
             or self._complete()
         )
+        reply = maybe_override_ai_identity(prospect_text, reply, self.company_name)
         self._history.append({"role": "assistant", "content": reply})
         return reply
 

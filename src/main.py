@@ -1844,6 +1844,23 @@ def main() -> None:
     contacts, dnc_skipped = filter_callable(contacts)
     if dnc_skipped:
         logger.info("Do-not-call list skipped %d contact(s)", dnc_skipped)
+    from src.compliance import filter_contacts as compliance_filter, skip_counts
+
+    contacts, compliance_blocked = compliance_filter(
+        contacts,
+        campaign={"name": getattr(cfg, "company_name", "") or "campaign", "require_consent": None},
+    )
+    if compliance_blocked:
+        counts = skip_counts(compliance_blocked)
+        logger.info(
+            "Compliance skipped %d contact(s): no consent=%d DNC=%d hours=%d attempts=%d other=%d",
+            len(compliance_blocked),
+            counts["no consent"],
+            counts["DNC"],
+            counts["hours"],
+            counts["attempts"],
+            counts["other"],
+        )
     if cfg.use_call_intelligence:
         from src.call_intelligence import filter_dialable_contacts
 

@@ -36,6 +36,8 @@ data/indus_live/**
 !data/indus_live/manifest.example.json
 !data/indus_live/README.md
 !data/indus_live/VPS_COPY_MAP.md
+!data/compliance/
+!data/compliance/**
 audio/scripts/
 audio/voicemails/
 *.wav

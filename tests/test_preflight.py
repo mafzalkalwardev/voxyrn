@@ -206,7 +206,7 @@ def test_check_piper_voice_ready(tmp_path, monkeypatch):
     assert "voice.onnx" in result.message
 
 
-def test_run_all_returns_eleven_results(monkeypatch):
+def test_run_all_returns_compliance_and_core_checks(monkeypatch):
     monkeypatch.setenv("CALLBACK_NUMBER", "+15551234567")
     with patch("src.preflight.check_env") as ce, \
          patch("src.preflight.check_groq_api") as cg, \
@@ -218,10 +218,15 @@ def test_run_all_returns_eleven_results(monkeypatch):
          patch("src.preflight.check_local_models") as clocal, \
          patch("src.preflight.check_auto_audio_route") as car, \
          patch("src.preflight.check_callback_number") as cn, \
+         patch("src.preflight.check_company_name") as cco, \
+         patch("src.preflight.check_opening_template") as cot, \
+         patch("src.preflight.check_dnc_list") as cdnc, \
+         patch("src.preflight.check_consent_columns") as ccc, \
+         patch("src.preflight.check_compliance_ack") as cack, \
          patch("src.preflight.check_rust_core") as cr:
         from src.preflight import CheckResult
-        for mock in (ce, cg, cc, cp, ca, ccap, car, cpiper, clocal, cn, cr):
+        for mock in (ce, cg, cc, cp, ca, ccap, car, cpiper, clocal, cn, cco, cot, cdnc, ccc, cack, cr):
             mock.return_value = CheckResult("X", "ok", "ok")
         from src.preflight import run_all
         results = run_all()
-        assert len(results) == 11
+        assert len(results) == 16

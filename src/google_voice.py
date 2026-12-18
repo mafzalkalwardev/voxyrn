@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 import time
@@ -945,6 +946,25 @@ class GoogleVoiceBrowser:
     def dial_number(self, phone: str, connect_timeout: int = 30) -> bool:
         if not self.driver:
             raise RuntimeError("Browser is not launched")
+
+        if os.getenv("VOXYRN_COMPLIANCE_BYPASS", "").strip().lower() not in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            from src.compliance import check_before_dial
+
+            allowed, reason = check_before_dial(
+                {
+                    "phone": phone,
+                    "consent_type": os.getenv("LIVE_DIAL_CONSENT_TYPE", "written"),
+                    "states": os.getenv("LIVE_DIAL_STATE", ""),
+                }
+            )
+            if not allowed:
+                logger.error("Compliance blocked dial to %s: %s", phone, reason)
+                return False
 
         if not self._focus_driver():
             return False

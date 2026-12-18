@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.audio_setup import ensure_live_call_audio, ensure_windows_microphone_privacy, patch_chrome_mic_prefs
 from src.call_session import CallSession, CallState
+from src.compliance import check_before_dial
 from src.google_voice import GoogleVoiceBrowser
 from src.gv_accounts import load_accounts
 from src.paths import runtime_base
@@ -267,6 +268,22 @@ def _dismiss_mic_modal(browser: GoogleVoiceBrowser) -> None:
 
 def main() -> int:
     phone = "".join(ch for ch in (sys.argv[1] if len(sys.argv) > 1 else "5127616399") if ch.isdigit())[-10:]
+    e164 = f"+1{phone}" if len(phone) == 10 else phone
+    allowed, reason = check_before_dial(
+        {
+            "phone": e164,
+            "consent_type": os.getenv("LIVE_DIAL_CONSENT_TYPE", "written"),
+            "states": os.getenv("LIVE_DIAL_STATE", ""),
+        }
+    )
+    if not allowed and os.getenv("VOXYRN_COMPLIANCE_BYPASS", "").strip().lower() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        print(f"Compliance blocked live dial: {reason}")
+        return 2
     listen_s = float(os.getenv("LIVE_CALL_LISTEN_S", "60"))
     audio_ok = restore_console_audio_session()
     ensure_windows_microphone_privacy()

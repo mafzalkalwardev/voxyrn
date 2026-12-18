@@ -1808,6 +1808,59 @@ async def api_audio_test_capture(request: Request):
         return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)})
 
 
+@app.get("/api/compliance/status")
+async def api_compliance_status():
+    from src.compliance import (
+        compliance_acknowledged,
+        dnc_list_stale,
+        national_dnc_imported_at,
+        recent_compliance_blocks,
+        skip_counts,
+    )
+
+    blocks = recent_compliance_blocks(50)
+    return {
+        "acknowledged": compliance_acknowledged(),
+        "dnc_imported_at": national_dnc_imported_at(),
+        "dnc_stale": dnc_list_stale(31),
+        "recent_blocks": blocks,
+        "skip_counts": skip_counts(blocks),
+    }
+
+
+@app.post("/api/compliance/acknowledge")
+async def api_compliance_acknowledge(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    from src.compliance import record_acknowledgement
+
+    return {"ok": True, "ack": record_acknowledgement(str(user.get("username") or "admin"))}
+
+
+@app.post("/api/compliance/dnc-import")
+async def api_compliance_dnc_import(request: Request):
+    user = getattr(request.state, "user", None)
+    if not user or user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    from src.compliance import import_national_dnc, national_dnc_imported_at
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        raw = ""
+        if upload is not None and hasattr(upload, "read"):
+            raw = (await upload.read()).decode("utf-8", errors="replace")
+        else:
+            raw = str(form.get("text") or "")
+    else:
+        body = await request.json()
+        raw = str(body.get("text") or body.get("csv") or "")
+    count = import_national_dnc(raw, source=str(user.get("username") or "admin"))
+    return {"ok": True, "imported": count, "imported_at": national_dnc_imported_at()}
+
+
 @app.post("/api/run/start")
 async def api_run_start(request: Request):
     user = getattr(request.state, "user", None)
@@ -1815,6 +1868,18 @@ async def api_run_start(request: Request):
 
     if not can_dial(user):
         raise HTTPException(status_code=403, detail="Only an active user can start dialing")
+    from src.compliance import compliance_acknowledged
+
+    if not compliance_acknowledged() and os.getenv("VOXYRN_COMPLIANCE_BYPASS", "").strip().lower() not in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        raise HTTPException(
+            status_code=403,
+            detail="Complete the compliance acknowledgement before starting a live run",
+        )
     body = await request.json()
     cfg = _load_config()
 
