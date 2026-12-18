@@ -39,6 +39,7 @@ data/indus_live/**
 audio/scripts/
 audio/voicemails/
 *.wav
+!audio/voice_preview/route_tests/*.wav
 
 # Piper voice models are large sidecar assets and stay local.
 models/piper/*.onnx
