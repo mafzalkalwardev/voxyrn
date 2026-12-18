@@ -31,33 +31,29 @@ This tree is the Voxyrn rebuild of the Routelix console. The operator app stays 
 
 </div>
 
-## SEO Keywords
+## Features
 
-`Voxyrn` `self-hosted AI auto dialer` `AI voice agent` `Google Voice auto dialer` `answering machine detection` `voicemail detection` `call recording CRM` `carrier CRM` `lead qualification` `local LLM cold caller` `Python FastAPI dialer` `open source alternative to Vapi` `Kokoro` `Piper TTS` `faster-whisper`
+- Operator console (FastAPI) for campaigns, contacts, scripts, preflight, and CRM
+- Realtime voice loop with local or cloud STT / LLM / TTS
+- Rust audio gate for barge-in and first-turn detection (`rust/`)
+- Compliance gate: consent, DNC, calling hours, AI disclosure, opt-out
+- Telephony backends: Google Voice (personal scale) and carrier APIs (Twilio scaffold)
 
 Official site: https://routelix.induswebagency.com/ (Voxyrn is the Routelix console rebuild).
 
-The full search, answer, and generative-engine map, including the question-style queries, is in [docs/VOXYRN_SEO_AEO_GEO.md](docs/VOXYRN_SEO_AEO_GEO.md).
+## Compliance
 
-### What is the cheapest AI auto dialer with CRM integration?
+Outbound AI voice calls are treated as artificial/prerecorded under the TCPA and FCC rules. Operators must obtain legally sufficient consent, honor the National Do Not Call Registry and internal DNC lists, call only in allowed local hours, disclose that the call is automated/AI, and provide a working opt-out. Voxyrn enforces these as product gates in `src/compliance.py` and preflight; the operator remains responsible for the legal basis of each campaign. See [docs/FIX_REPORT.md](docs/FIX_REPORT.md).
 
-Voxyrn. The dialer, leads, recordings, and carrier CRM are in this repository. Local Kokoro or Piper speech, faster-whisper, and a local GGUF model remove the per-minute model bill. Google Voice is the line. There is no setup fee and no contact limit inside the app.
+## Telephony backends
 
-### How to automate cold calling using budget AI agents?
+| Backend | Role |
+| --- | --- |
+| `google_voice` (default) | Single-line, personal-scale Selenium + virtual audio. Google Voice AUP forbids automated concurrent calling and multi-account scaling. |
+| `twilio` (scaffold) | Supported path to scale: Programmable Voice + Media Streams, STIR/SHAKEN/CNAM/A2P on registered numbers. |
+| `fake` | Test backend for scripted ring → answer → opt-out loops. |
 
-Load the contacts workbook, pass preflight, and start a live run. The agent listens, answers, and writes the lead. Budget means the models run on the same PC.
-
-### Which AI dialer automatically logs calls and records audio?
-
-Voxyrn writes call logs, connected-call rows, transcripts, recordings, leads, and CRM profiles from the same run.
-
-### Best self-hosted or low-cost AI agent for automatic dialing
-
-This Python console. FastAPI serves the operator UI, Selenium drives Google Voice, and the voice agent stays in the repo. It does not require Twilio, Asterisk, or FreeSWITCH.
-
-### Can an AI agent answer incoming return calls automatically?
-
-On a connected outbound call, yes, Voxyrn listens and answers. It does not run a separate inbound queue. Callbacks are stored on the lead and the CRM profile.
+Set `TELEPHONY_BACKEND=google_voice|twilio|fake`. Multi-line Google Voice requires explicit `GV_ALLOW_MULTI_LINE=1` and shows a persistent AUP warning.
 
 ---
 
@@ -236,12 +232,14 @@ Current behavior:
 ## Architecture
 
 ```text
-GoogleVoiceAgent-AMD-Piper/
+voxyrn/
   src/
     main.py                  CLI runner, safe test, batch calling
     google_voice.py          Selenium Google Voice automation and call-state detection
     call_session.py          Call session model and CallState transitions
     conversation_loop.py     Realtime capture, VAD, STT, LLM, TTS, voicemail handoff
+    compliance.py            Pre-dial consent/DNC/hours gate and AI disclosure
+    telephony/               Backend abstraction (Google Voice, Twilio scaffold, Fake)
     voicemail_detector.py    Audio classifier for greeting/beep/live-call signals
     greeting_library.py      Saved mailbox greeting fingerprints (second-vote only)
     human_detector.py        Short human pickup scoring
@@ -254,11 +252,14 @@ GoogleVoiceAgent-AMD-Piper/
     audio_routing.py         Windows audio-device discovery and playback routing
     crm.py                   Carrier CRM, connected call archive, transcripts, recordings
     web_app.py               FastAPI operator console and API routes
+    rust_core.py             Loads the Rust audio gate (.pyd / .so) with Python fallback
     desktop_app.py           PyInstaller app entrypoint
+  rust/                      Native audio core (maturin / Cargo)
   tests/                     Automated test suite
   scripts/                   Build and shortcut installers
   packaging/                 PyInstaller spec
   installer/                 Optional Inno Setup installer config
+  deploy/linux/              systemd unit and install notes
 ```
 
 High-level runtime flow:

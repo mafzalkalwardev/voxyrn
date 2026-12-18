@@ -62,3 +62,6 @@ tools/audio/Voicemeeter*
 private/
 *.enc
 **/live.key
+
+audio/voice_preview/afzal_tests/
+

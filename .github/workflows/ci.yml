@@ -14,7 +14,29 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
+          cache: pip
+      - name: Install ruff and mypy
+        run: |
+          python -m pip install --upgrade pip
+          pip install "ruff>=0.9,<1" "mypy>=1.14,<2"
+      - name: Ruff
+        run: ruff check src tests
+      - name: Mypy (strict subset)
+        run: mypy src/compliance.py src/auth.py src/rust_core.py
+
+  test-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install system audio libraries
         run: sudo apt-get update && sudo apt-get install -y libportaudio2 libsndfile1
@@ -29,26 +51,28 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      - name: Test the Rust audio core
+      - name: Test and build Rust audio core
         run: |
           cargo test --manifest-path rust/Cargo.toml
           bash scripts/build_rust_core.sh
           python -c "from src.rust_core import native_implementation; assert native_implementation() == 'rust', native_implementation()"
       - name: Byte-compile Python
-        run: |
-          python -m compileall -q src tests
+        run: python -m compileall -q src tests
       - name: Run tests
-        run: |
-          python -m pytest tests -q --tb=line
+        run: python -m pytest tests -q --tb=line
 
-  windows-rust-core:
+  test-windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.83.0
@@ -104,7 +128,7 @@ jobs:
 
   test-groq:
     runs-on: ubuntu-latest
-    needs: lint
+    needs: test-linux
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
