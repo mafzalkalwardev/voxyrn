@@ -13,6 +13,16 @@ datas = [
     (str(ROOT / "README.md"), "."),
 ]
 
+binaries = []
+for profile in ("release", "debug"):
+    for name in ("voxyrn_core.pyd", "voxyrn_core.dll", "libvoxyrn_core.so", "voxyrn_core.so"):
+        candidate = ROOT / "rust" / "target" / profile / name
+        if candidate.is_file():
+            binaries.append((str(candidate), "."))
+            break
+    if binaries:
+        break
+
 hiddenimports = []
 
 
@@ -48,7 +58,7 @@ for package in (
 a = Analysis(
     [str(ROOT / "src" / "desktop_app.py")],
     pathex=[str(ROOT)],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

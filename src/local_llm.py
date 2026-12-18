@@ -64,7 +64,15 @@ def get_llama(path: str | None = None):
     with _LOCK:
         if _LLM is not None and _LOADED_PATH == str(model):
             return _LLM
-        from llama_cpp import Llama
+        try:
+            from llama_cpp import Llama
+        except ImportError as exc:
+            raise ImportError(
+                "llama-cpp-python is not installed. Install the optional local LLM "
+                "extras with: pip install -r requirements-llm.txt "
+                "(uses the CPU wheel index https://abetlen.github.io/llama-cpp-python/whl/cpu). "
+                "Or set LLM_BACKEND=groq."
+            ) from exc
 
         # Leave cores for Chromium and faster-whisper. LLM_THREADS defaults to 2.
         try:

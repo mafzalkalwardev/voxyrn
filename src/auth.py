@@ -3,7 +3,8 @@
 Passwords are stored as PBKDF2-SHA256 hashes. Sessions are signed cookies.
 A login attempt budget is kept in memory for this process (systemd runs one
 worker). The admin account is created from VOXYRN_ADMIN_USER and
-VOXYRN_ADMIN_PASSWORD when the user store is empty.
+VOXYRN_ADMIN_PASSWORD when that username does not exist, or via local /setup
+when no admin exists yet.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -19,6 +21,8 @@ from pathlib import Path
 from typing import Optional
 
 from src.paths import runtime_base
+
+logger = logging.getLogger("GoogleVoiceAgent")
 
 _LOCK = threading.Lock()
 _ATTEMPTS: dict[str, list[float]] = {}
@@ -158,6 +162,11 @@ def users_exist() -> bool:
         return bool(_read_users())
 
 
+def admin_exists() -> bool:
+    with _LOCK:
+        return any(_role(str(row.get("role") or "")) == "admin" for row in _read_users())
+
+
 def ensure_bootstrap_admin() -> Optional[dict]:
     """Create the admin from the environment when that username does not exist."""
     username = os.getenv("VOXYRN_ADMIN_USER", "admin").strip() or "admin"
@@ -263,51 +272,80 @@ def update_user(username: str, **fields) -> dict:
         return _public(match)
 
 
-def ashley_password_path() -> Path:
-    override = os.getenv("VOXYRN_ASHLEY_PASSWORD_FILE", "").strip()
+def seed_password_path(username: str) -> Path:
+    """Path for a one-time seeded agent password (mode 0600 / 0400)."""
+    override = os.getenv("VOXYRN_SEED_PASSWORD_DIR", "").strip()
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (username or "agent").strip())
     if override:
-        return Path(override).expanduser()
-    return runtime_base() / "data" / "ashley.password"
+        return Path(override).expanduser() / f"{safe}.password"
+    return runtime_base() / "data" / "seed_passwords" / f"{safe}.password"
 
 
-def ensure_ashley() -> None:
-    """Create Ashley once. The password is written to a root-only file and never logged."""
-    with _LOCK:
-        users = _read_users()
-        if any(str(row.get("username")).lower() == "ashley" for row in users):
-            return
-        password = secrets.token_urlsafe(18)
-        row = {
-            "username": "Ashley",
-            "password_hash": hash_password(password),
-            "role": "agent",
-            "status": "active",
-            "script_id": "truck-dispatch-sales",
-            "lead_list": "truck-dispatch",
-            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        users.append(row)
-        _write_users(users)
-        path = ashley_password_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            users.pop()
+def _write_seed_password(path: Path, password: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.write(fd, (password + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def seed_agents_from_env() -> list[dict]:
+    """Opt-in agent seed after an admin exists.
+
+    Format: VOXYRN_SEED_AGENTS="name:script_id:lead_list,..."
+    Passwords are written to seed_password_path(name) and never logged.
+    """
+    raw = os.getenv("VOXYRN_SEED_AGENTS", "").strip()
+    if not raw:
+        return []
+    if not admin_exists():
+        logger.info("Skipping VOXYRN_SEED_AGENTS until an admin account exists")
+        return []
+    created: list[dict] = []
+    for part in raw.split(","):
+        piece = part.strip()
+        if not piece:
+            continue
+        bits = [bit.strip() for bit in piece.split(":")]
+        username = bits[0] if bits else ""
+        script_id = bits[1] if len(bits) > 1 else ""
+        lead_list = bits[2] if len(bits) > 2 else ""
+        if not username:
+            continue
+        with _LOCK:
+            users = _read_users()
+            if any(str(row.get("username")).lower() == username.lower() for row in users):
+                continue
+            password = secrets.token_urlsafe(18)
+            row = {
+                "username": username,
+                "password_hash": hash_password(password),
+                "role": "agent",
+                "status": "active",
+                "script_id": script_id,
+                "lead_list": lead_list,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            users.append(row)
+            try:
+                _write_seed_password(seed_password_path(username), password)
+            except OSError:
+                logger.exception("Could not write seed password for %s", username)
+                continue
             _write_users(users)
-            return
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
-        try:
-            os.write(fd, (password + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
-        try:
-            os.chmod(path, 0o400)
-        except OSError:
-            pass
-        del password
+            created.append(_public(row))
+            del password
+    return created
 
 
 def client_ip(request) -> str:
@@ -360,8 +398,8 @@ def tokens_match(expected: str, provided: str) -> bool:
 
 
 def setup_allowed(request) -> bool:
-    """Local first-run password form. Never available behind the public proxy."""
-    if users_exist():
+    """Local first-run admin form. Never available behind the public proxy."""
+    if admin_exists():
         return False
     if os.getenv("VOXYRN_ADMIN_PASSWORD", "").strip():
         return False

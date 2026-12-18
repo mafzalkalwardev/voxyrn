@@ -122,7 +122,9 @@ def test_find_loopback_device_none_when_absent():
 
 def test_find_loopback_device_ignores_input_only():
     # CABLE Output has max_output_channels=0 → should not be returned as output device
-    with patch("src.voice_playback.list_audio_devices", return_value=_fake_device_list()):
+    with patch("src.voice_playback.list_audio_devices", return_value=_fake_device_list()), patch(
+        "src.voice_playback.session_needs_system_cable", return_value=False
+    ):
         idx = find_loopback_device("CABLE Output")
     assert idx is None
 

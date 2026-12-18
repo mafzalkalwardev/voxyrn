@@ -554,6 +554,15 @@ Try these fixes:
 "@
     }
     Write-Ok "Dependencies installed"
+
+    $rustScript = Join-Path $Root "scripts\build_rust_core.ps1"
+    if (Test-Path $rustScript) {
+        Write-Step "Building Rust audio core (optional)"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rustScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "Rust core build skipped; Python audio-gate fallback remains available"
+        }
+    }
 }
 
 try {

@@ -2,14 +2,22 @@
 
 The native module keeps an 8-second PCM ring and decides barge-in, the first
 turn, ringback, and the voicemail beep without growing that buffer.
+
+On Windows, Python only imports extension modules ending in ``.pyd``. Cargo
+emits ``voxyrn_core.dll``; this loader also looks for ``.pyd`` and, when only
+a ``.dll`` is present, copies it beside the build artifact as ``.pyd``.
 """
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger("GoogleVoiceAgent")
 
 _NATIVE = None
 _NATIVE_PATH: Path | None = None
@@ -20,6 +28,29 @@ _RING_SAMPLES = 8 * 16_000
 _SAMPLE_RATE = 16_000
 
 
+def _reset_native_cache() -> None:
+    """Clear the load cache (tests only)."""
+    global _NATIVE, _NATIVE_PATH, _LOAD_ERROR, _SEARCHED
+    _NATIVE = None
+    _NATIVE_PATH = None
+    _LOAD_ERROR = None
+    _SEARCHED = False
+
+
+def _ensure_windows_pyd(path: Path) -> Path:
+    """Return a path Python can import on Windows (``.pyd``)."""
+    if path.suffix.lower() != ".dll":
+        return path
+    pyd = path.with_suffix(".pyd")
+    if pyd.is_file() and pyd.stat().st_mtime >= path.stat().st_mtime:
+        return pyd
+    try:
+        shutil.copy2(path, pyd)
+    except OSError as exc:
+        raise RuntimeError(f"Could not copy {path} to {pyd} for Python import") from exc
+    return pyd
+
+
 def _candidate_libraries() -> list[Path]:
     override = os.getenv("VOXYRN_NATIVE", "").strip()
     paths: list[Path] = []
@@ -27,9 +58,11 @@ def _candidate_libraries() -> list[Path]:
         paths.append(Path(override).expanduser())
     root = Path(__file__).resolve().parent.parent / "rust" / "target"
     names = (
+        "voxyrn_core.pyd",
         "libvoxyrn_core.so",
         "voxyrn_core.so",
         "libvoxyrn_core.dylib",
+        "voxyrn_core.dylib",
         "voxyrn_core.dll",
     )
     for profile in ("release", "debug"):
@@ -46,18 +79,26 @@ def _load_native():
     for path in _candidate_libraries():
         if not path.is_file():
             continue
-        spec = importlib.util.spec_from_file_location("voxyrn_core", path)
-        if spec is None or spec.loader is None:
-            continue
-        module = importlib.util.module_from_spec(spec)
+        load_path = path
         try:
-            spec.loader.exec_module(module)
+            if path.suffix.lower() == ".dll":
+                load_path = _ensure_windows_pyd(path)
         except Exception as exc:
             _LOAD_ERROR = exc
             _NATIVE_PATH = path
-            return None
+            continue
+        spec = importlib.util.spec_from_file_location("voxyrn_core", load_path)
+        if spec is None or spec.loader is None:
+            continue
+        try:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as exc:
+            _LOAD_ERROR = exc
+            _NATIVE_PATH = load_path
+            continue
         _NATIVE = module
-        _NATIVE_PATH = path
+        _NATIVE_PATH = load_path
         return module
     return None
 

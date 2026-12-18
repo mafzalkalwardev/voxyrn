@@ -1,0 +1,5 @@
+# Optional on-device GGUF chat (LLM_BACKEND=local).
+# Prefer prebuilt CPU wheels:
+#   pip install -r requirements-llm.txt --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python>=0.3.2,<0.4

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "voxyrn-core"
+version = "0.1.0"
+description = "Native realtime audio gate for Voxyrn"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+module-name = "voxyrn_core"
+python-source = "."

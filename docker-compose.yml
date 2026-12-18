@@ -1,0 +1,26 @@
+# Local / lab stack. Put a reverse proxy in front for any non-loopback access.
+services:
+  voxyrn:
+    build:
+      context: .
+      args:
+        WITH_LOCAL_LLM: "0"
+    image: voxyrn:local
+    ports:
+      - "8787:8787"
+    environment:
+      VOXYRN_SERVER: "1"
+      VOXYRN_HOST: "0.0.0.0"
+      VOXYRN_ALLOW_PUBLIC_BIND: "1"
+      VOXYRN_PORT: "8787"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./models:/app/models
+      - ./chrome_profiles:/app/chrome_profiles
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

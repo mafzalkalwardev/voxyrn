@@ -36,7 +36,7 @@
         <input id="password" name="password" type="password" autocomplete="new-password" required minlength="10" />
         <button type="submit">Create admin and continue</button>
       </form>
-      <p>This form is only shown on a loopback connection before any user exists. The public server sets <code>VOXYRN_ADMIN_PASSWORD</code> instead.</p>
+      <p>This form is only shown on a loopback connection before an admin exists. The public server sets <code>VOXYRN_ADMIN_PASSWORD</code> instead.</p>
       {% elif locked %}
       <p class="error" role="alert">Too many sign-in attempts. Wait 15 minutes and try again.</p>
       {% else %}
@@ -49,7 +49,7 @@
         <button type="submit">Log in</button>
       </form>
       {% if not has_users %}
-      <p>No operator account exists yet. On the server, set <code>VOXYRN_ADMIN_USER</code> and <code>VOXYRN_ADMIN_PASSWORD</code> in <code>.env</code> and restart the service.</p>
+      <p>No admin account exists yet. On the server, set <code>VOXYRN_ADMIN_USER</code> and <code>VOXYRN_ADMIN_PASSWORD</code> in <code>.env</code> and restart the service.</p>
       {% endif %}
       {% endif %}
     </div>

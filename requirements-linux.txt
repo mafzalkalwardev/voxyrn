@@ -1,5 +1,5 @@
 # Linux server dependencies. Windows-only packages (pycaw, keyboard) are omitted.
-# llama-cpp-python is required only when LLM_BACKEND=local.
+# Optional local GGUF: pip install -r requirements-llm.txt
 selenium>=4.15,<5
 webdriver-manager>=4.0,<5
 pandas>=2.0,<3
@@ -11,8 +11,7 @@ soundfile>=0.12,<1
 pyttsx3>=2.90,<3
 edge-tts>=7.3.1,<8
 piper-tts>=1.2,<2
-# Optional local GGUF chat. Install only when LLM_BACKEND=local.
-llama-cpp-python==0.3.2
+# Optional local GGUF chat: pip install -r requirements-llm.txt
 faster-whisper>=1.1,<2
 kokoro-onnx>=0.4,<1
 soundcard>=0.4,<1

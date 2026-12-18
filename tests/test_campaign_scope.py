@@ -14,6 +14,7 @@ def test_one_google_voice_call_and_headroom_is_not_admission(monkeypatch):
     monkeypatch.setenv("VOXYRN_RESERVED_CORES", "1")
     monkeypatch.setenv("MAX_AGENTS", "auto")
     monkeypatch.setenv("STT_LOCAL_MODEL", "tiny")
+    monkeypatch.setenv("VOXYRN_LINES", "1")
     from src.capacity import cpu_agent_limit, max_agents, ram_agent_limit
 
     assert ram_agent_limit() > cpu_agent_limit()
@@ -128,6 +129,7 @@ def test_fleet_admits_only_the_main_line(monkeypatch):
     monkeypatch.setenv("VOXYRN_RESERVED_CORES", "1")
     monkeypatch.setenv("VOXYRN_RAM_GB", "24")
     monkeypatch.setenv("VOXYRN_RESERVED_RAM_GB", "8")
+    monkeypatch.setenv("VOXYRN_LINES", "1")
     from src.agent_fleet import Fleet
 
     accounts = [

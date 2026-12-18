@@ -1,33 +1,5 @@
-"""Admin CRM, Ashley's seed, DNC, and one-account Chrome lines."""
-import json
-import os
+"""Admin CRM, DNC, and one-account Chrome lines."""
 from pathlib import Path
-
-from src.auth import verify_password
-
-
-def test_ashley_is_seeded_without_leaking_the_password(tmp_path, monkeypatch):
-    users = tmp_path / "users.json"
-    secret_file = tmp_path / "ashley.password"
-    monkeypatch.setenv("VOXYRN_USERS_FILE", str(users))
-    monkeypatch.setenv("VOXYRN_ASHLEY_PASSWORD_FILE", str(secret_file))
-    from src.auth import ashley_password_path, ensure_ashley, list_public_users
-
-    ensure_ashley()
-    ashley = next(row for row in list_public_users() if row["username"] == "Ashley")
-    assert ashley["role"] == "agent"
-    assert ashley["status"] == "active"
-    assert ashley["script_id"] == "truck-dispatch-sales"
-    assert "password" not in ashley
-    stored = json.loads(users.read_text(encoding="utf-8"))["users"]
-    record = next(row for row in stored if row["username"] == "Ashley")
-    secret = ashley_password_path().read_text(encoding="utf-8").strip()
-    assert verify_password(secret, record["password_hash"])
-    if os.name == "posix":
-        assert secret_file.stat().st_mode & 0o077 == 0
-    first = secret_file.read_bytes()
-    ensure_ashley()
-    assert secret_file.read_bytes() == first
 
 
 def test_csv_import_keeps_dnc_and_scopes_the_agent(tmp_path, monkeypatch):
@@ -35,31 +7,31 @@ def test_csv_import_keeps_dnc_and_scopes_the_agent(tmp_path, monkeypatch):
     from src.lead_crm import filter_callable, import_csv, is_dnc, list_leads, update_lead, user_stats
 
     import_csv(
-        "phone,name,company\n+13175550100,Sam,Northline\n+13175550199,Pat,Other\n",
-        owner="Ashley",
-        list_name="truck-dispatch",
+        "phone,name,company\n+15555550100,Sam,Northline\n+15555550199,Pat,Other\n",
+        owner="agent.one",
+        list_name="outbound-leads",
     )
-    import_csv("phone,name\n+13175550999,Blocked\n", owner="other.agent", list_name="other")
-    ashley = list_leads(owner="Ashley")
-    assert {row["name"] for row in ashley} == {"Sam", "Pat"}
+    import_csv("phone,name\n+15555550999,Blocked\n", owner="other.agent", list_name="other")
+    owned = list_leads(owner="agent.one")
+    assert {row["name"] for row in owned} == {"Sam", "Pat"}
     blocked = next(row for row in list_leads(include_all=True) if row["name"] == "Blocked")
     update_lead(blocked["id"], actor="admin", is_admin=True, status="dnc", notes="asked to stop", follow_up="")
-    sam = next(row for row in ashley if row["name"] == "Sam")
-    update_lead(sam["id"], actor="Ashley", is_admin=False, status="booked", notes="packet sent", follow_up="2026-11-12")
+    sam = next(row for row in owned if row["name"] == "Sam")
+    update_lead(sam["id"], actor="agent.one", is_admin=False, status="booked", notes="packet sent", follow_up="2026-11-12")
     try:
-        update_lead(blocked["id"], actor="Ashley", is_admin=False, notes="nope")
+        update_lead(blocked["id"], actor="agent.one", is_admin=False, notes="nope")
     except PermissionError:
         pass
     else:
-        raise AssertionError("Ashley edited another user's lead")
-    assert is_dnc("+1 (317) 555-0999")
+        raise AssertionError("agent edited another user's lead")
+    assert is_dnc("+1 (555) 555-0999")
     kept, skipped = filter_callable([
-        {"phone": "3175550100", "name": "Sam"},
-        {"phone": "3175550999", "name": "Blocked"},
+        {"phone": "5555550100", "name": "Sam"},
+        {"phone": "5555550999", "name": "Blocked"},
     ])
     assert skipped == 1
     assert kept[0]["name"] == "Sam"
-    stats = user_stats("Ashley")
+    stats = user_stats("agent.one")
     assert stats["booked"] == 1
     assert stats["calls"] == 1
 

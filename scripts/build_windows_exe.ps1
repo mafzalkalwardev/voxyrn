@@ -22,6 +22,12 @@ Write-Host "Installing runtime dependencies..."
 Write-Host "Installing build dependencies..."
 & $Python -m pip install -r requirements-build.txt
 
+$rustScript = Join-Path $Root "scripts\build_rust_core.ps1"
+if (Test-Path $rustScript) {
+    Write-Host "Building Rust audio core (optional)..."
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $rustScript
+}
+
 if (-not $SkipTests) {
     Write-Host "Running tests..."
     & $Python -m pytest tests/ -q --tb=short

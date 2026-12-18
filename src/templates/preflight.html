@@ -33,6 +33,7 @@
     <li><strong>Chrome Profile</strong> — <code>chrome_profiles/&lt;name&gt;</code> directory exists (created on first launch if missing).</li>
     <li><strong>Audio Loopback</strong> — <code>LOOPBACK_DEVICE</code> name is found in sounddevice output device list. Requires VB-CABLE.</li>
     <li><strong>Callback Number</strong> — <code>CALLBACK_NUMBER</code> is configured in <code>.env</code> or <code>dialer_config.json</code>.</li>
+    <li><strong>Audio Gate</strong> — Rust <code>voxyrn_core</code> when built; otherwise the Python fallback (same rules, higher latency).</li>
   </ul>
 </div>
 {% endblock %}

@@ -86,7 +86,7 @@ def test_pending_user_cannot_start_dialing(client):
     assert created.json()["user"]["status"] == "pending"
     page = client.get("/admin/crm")
     assert page.status_code == 200
-    assert "Ashley" in page.text
+    assert "pending.agent" in page.text
     lines = client.get("/admin/lines")
     assert lines.status_code == 200
     assert "voxyrn_to_gv_1" in lines.text

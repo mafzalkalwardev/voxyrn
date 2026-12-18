@@ -12,29 +12,95 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
       - name: Install system audio libraries
         run: sudo apt-get update && sudo apt-get install -y libportaudio2 libsndfile1
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          grep -v '^llama-cpp-python' requirements-linux.txt > /tmp/voxyrn-reqs.txt
-          pip install -r /tmp/voxyrn-reqs.txt
+          pip install -r requirements-linux.txt
+          python -m pip install "pytest>=8.0,<9" "pytest-mock>=3.12,<4"
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@1.83.0
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Test the Rust audio core
         run: |
           cargo test --manifest-path rust/Cargo.toml
-          cargo build --manifest-path rust/Cargo.toml -p voxyrn-py
+          bash scripts/build_rust_core.sh
+          python -c "from src.rust_core import native_implementation; assert native_implementation() == 'rust', native_implementation()"
       - name: Byte-compile Python
         run: |
           python -m compileall -q src tests
       - name: Run tests
         run: |
-          python -m pip install "pytest>=8.0,<9" "pytest-mock>=3.12,<4"
           python -m pytest tests -q --tb=line
+
+  windows-rust-core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.83.0
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m pip install "pytest>=8.0,<9" "pytest-mock>=3.12,<4"
+      - name: Build Rust core and assert it loads
+        shell: pwsh
+        run: |
+          .\scripts\build_rust_core.ps1
+          python -c "from src.rust_core import native_implementation; assert native_implementation() == 'rust', native_implementation()"
+      - name: Run tests
+        run: python -m pytest tests -q --tb=line
+
+  local-llm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install system audio libraries
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libsndfile1
+      - name: Install deps including CPU llama wheels
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-linux.txt
+          pip install -r requirements-llm.txt
+          python -m pip install "pytest>=8.0,<9" "pytest-mock>=3.12,<4"
+      - name: Local LLM unit tests
+        run: python -m pytest tests/test_local_llm.py -q --tb=line
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: voxyrn:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   test-groq:
     runs-on: ubuntu-latest
@@ -42,9 +108,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
       - name: Decide whether a live Groq check can run
         id: gate
         env:
@@ -60,8 +127,7 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
-          grep -v '^llama-cpp-python' requirements-linux.txt > /tmp/voxyrn-reqs.txt
-          pip install -r /tmp/voxyrn-reqs.txt
+          pip install -r requirements-linux.txt
       - name: Run Groq connectivity test
         if: steps.gate.outputs.run == 'true'
         env:

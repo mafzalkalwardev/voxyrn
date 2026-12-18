@@ -126,7 +126,9 @@ def test_check_chrome_profile_ok(tmp_path, monkeypatch):
 
 def test_check_audio_no_devices():
     from src.preflight import check_audio_loopback
-    with patch("src.voice_playback.list_audio_devices", return_value=[]):
+    with patch("src.voice_playback.list_audio_devices", return_value=[]), patch(
+        "src.voice_playback.session_needs_system_cable", return_value=False
+    ):
         r = check_audio_loopback("CABLE Input")
         assert r.status == "fail"
 
@@ -204,7 +206,7 @@ def test_check_piper_voice_ready(tmp_path, monkeypatch):
     assert "voice.onnx" in result.message
 
 
-def test_run_all_returns_nine_results(monkeypatch):
+def test_run_all_returns_eleven_results(monkeypatch):
     monkeypatch.setenv("CALLBACK_NUMBER", "+15551234567")
     with patch("src.preflight.check_env") as ce, \
          patch("src.preflight.check_groq_api") as cg, \
@@ -215,10 +217,11 @@ def test_run_all_returns_nine_results(monkeypatch):
          patch("src.preflight.check_piper_voice") as cpiper, \
          patch("src.preflight.check_local_models") as clocal, \
          patch("src.preflight.check_auto_audio_route") as car, \
-         patch("src.preflight.check_callback_number") as cn:
+         patch("src.preflight.check_callback_number") as cn, \
+         patch("src.preflight.check_rust_core") as cr:
         from src.preflight import CheckResult
-        for mock in (ce, cg, cc, cp, ca, ccap, car, cpiper, clocal, cn):
+        for mock in (ce, cg, cc, cp, ca, ccap, car, cpiper, clocal, cn, cr):
             mock.return_value = CheckResult("X", "ok", "ok")
         from src.preflight import run_all
         results = run_all()
-        assert len(results) == 10
+        assert len(results) == 11

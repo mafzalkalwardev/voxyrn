@@ -1030,9 +1030,7 @@ def _require_admin(request: Request) -> dict:
 @app.get("/admin/crm", response_class=HTMLResponse)
 async def admin_crm_page(request: Request):
     _require_admin(request)
-    from src.auth import ensure_ashley, list_public_users
-
-    ensure_ashley()
+    from src.auth import list_public_users
     from src.lead_crm import list_leads, user_stats
     from src.script_engine import load_scripts
 
@@ -2296,10 +2294,22 @@ def _server_port(default: int = 8000) -> int:
 async def _web_startup() -> None:
     logger.info("Voxyrn console build=%s (contacts API: /api/contacts/list)", WEB_APP_BUILD)
     try:
-        from src.auth import ensure_ashley, ensure_bootstrap_admin
+        from src.rust_core import native_implementation, native_library_path
+
+        impl = native_implementation()
+        path = native_library_path()
+        logger.info(
+            "Audio gate implementation=%s path=%s",
+            impl,
+            path if path is not None else "(python fallback)",
+        )
+    except Exception:
+        logger.exception("Could not report audio-gate implementation")
+    try:
+        from src.auth import ensure_bootstrap_admin, seed_agents_from_env
 
         ensure_bootstrap_admin()
-        ensure_ashley()
+        seed_agents_from_env()
     except Exception:
         logger.exception("Admin bootstrap failed")
     if os.getenv("VOXYRN_SERVER", "").strip().lower() in {"1", "true", "yes", "on"}:

@@ -50,11 +50,15 @@ if [[ ! -d "$APP_DIR/.venv" ]]; then
   python3 -m venv "$APP_DIR/.venv"
 fi
 "$APP_DIR/.venv/bin/pip" install --upgrade pip wheel
-if ! "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements-linux.txt"; then
-  echo "Full Linux requirements failed. Retrying without llama-cpp-python." >&2
-  grep -v '^llama-cpp-python' "$APP_DIR/requirements-linux.txt" > /tmp/voxyrn-reqs.txt
-  "$APP_DIR/.venv/bin/pip" install -r /tmp/voxyrn-reqs.txt
-  echo "LLM_BACKEND=local will not work until llama-cpp-python installs." >&2
+"$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements-linux.txt"
+if [[ "${INSTALL_LOCAL_LLM:-0}" == "1" ]]; then
+  "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements-llm.txt" \
+    || echo "Local LLM wheel install failed; set LLM_BACKEND=groq or fix llama-cpp-python." >&2
+fi
+if command -v cargo >/dev/null 2>&1; then
+  bash "$APP_DIR/scripts/build_rust_core.sh" || echo "Rust core build skipped; Python audio gate remains." >&2
+else
+  echo "cargo not found; Python audio-gate fallback will be used." >&2
 fi
 
 # Chromium fallback: Playwright's arm64/amd64 build, never the snap.

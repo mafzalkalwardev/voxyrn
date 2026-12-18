@@ -453,6 +453,29 @@ def check_auto_audio_route(loopback_device: Optional[str] = None) -> CheckResult
         return CheckResult("Auto Audio Route", "warn", f"Auto audio route check error: {exc}")
 
 
+def check_rust_core() -> CheckResult:
+    from src.rust_core import load_error, native_implementation, native_library_path
+
+    impl = native_implementation()
+    path = native_library_path()
+    if impl == "rust" and path is not None:
+        return CheckResult("Audio Gate", "ok", f"Rust core loaded from {path}")
+    err = load_error()
+    detail = f" using Python fallback"
+    if path is not None:
+        detail += f" (tried {path}"
+        if err is not None:
+            detail += f": {err}"
+        detail += ")"
+    elif err is not None:
+        detail += f" ({err})"
+    return CheckResult(
+        "Audio Gate",
+        "warn",
+        f"implementation=python{detail}. Build with scripts/build_rust_core for lower latency.",
+    )
+
+
 def run_all(
     groq_api_key: Optional[str] = None,
     contacts_file: Optional[Path] = None,
@@ -471,4 +494,5 @@ def run_all(
         check_piper_voice(),
         check_local_models(),
         check_callback_number(),
+        check_rust_core(),
     ]

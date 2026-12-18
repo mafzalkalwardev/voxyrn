@@ -178,14 +178,15 @@ Raise `VOXYRN_LINES` only after the lines page shows the warning you are willing
 sudo systemctl restart voxyrn-audio voxyrn
 ```
 
-`voxyrn-audio` creates `voxyrn_to_gv_1` through `voxyrn_to_gv_N` without removing `voxyrn_to_gv`. The first start creates Ashley if she is not already a user. Her password is written to `/opt/voxyrn/data/ashley.password` and is not printed. Lock that file to root:
+`voxyrn-audio` creates `voxyrn_to_gv_1` through `voxyrn_to_gv_N` without removing `voxyrn_to_gv`. Optional agent accounts can be seeded after an admin exists with `VOXYRN_SEED_AGENTS="name:script_id:lead_list,..."`. Seeded passwords are written under `/opt/voxyrn/data/seed_passwords/` (mode 0600) and are not printed. Lock that directory to root when used:
 
 ```bash
-sudo chown root:root /opt/voxyrn/data/ashley.password
-sudo chmod 400 /opt/voxyrn/data/ashley.password
+sudo chown -R root:root /opt/voxyrn/data/seed_passwords
+sudo chmod 700 /opt/voxyrn/data/seed_passwords
+sudo chmod 600 /opt/voxyrn/data/seed_passwords/*.password
 ```
 
-`data/users.json`, `data/lead_crm.json`, `data/call_scripts.json`, and `chrome_profiles/tony` stay in place. Confirm tony is still the line 1 profile before the first multi-line run. Open Admin CRM and Lines after login. Set Ashley active if a previous user row was pending, assign `truck-dispatch-sales` (Spanish calls can use `truck-dispatch-sales-es`), and import her CSV with the list name `truck-dispatch`.
+`data/users.json`, `data/lead_crm.json`, `data/call_scripts.json`, and `chrome_profiles/tony` stay in place. Confirm tony is still the line 1 profile before the first multi-line run. Open Admin CRM and Lines after login, assign scripts and lead lists, and import CSVs with the matching list name.
 
 ## 8. Operators
 
