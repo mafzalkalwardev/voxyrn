@@ -30,6 +30,7 @@
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
       {% if setup_mode %}
       <form method="post" action="/setup">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <label for="username">Admin username</label>
         <input id="username" name="username" autocomplete="username" required minlength="3" />
         <label for="password">Admin password</label>
@@ -39,8 +40,17 @@
       <p>This form is only shown on a loopback connection before an admin exists. The public server sets <code>VOXYRN_ADMIN_PASSWORD</code> instead.</p>
       {% elif locked %}
       <p class="error" role="alert">Too many sign-in attempts. Wait 15 minutes and try again.</p>
+      {# Keep a csrf_token field so automated clients can still POST and receive 429. #}
+      <form method="post" action="/login">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="next" value="{{ next_url }}" />
+        <input type="hidden" name="username" value="" />
+        <input type="hidden" name="password" value="" />
+        <button type="submit" disabled>Log in</button>
+      </form>
       {% else %}
       <form method="post" action="/login">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <input type="hidden" name="next" value="{{ next_url }}" />
         <label for="username">Username</label>
         <input id="username" name="username" autocomplete="username" required />

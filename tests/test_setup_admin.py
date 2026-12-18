@@ -24,9 +24,15 @@ def test_setup_creates_admin_on_clean_data_dir(tmp_path, monkeypatch):
     assert admin_exists() is False
 
     client = TestClient(app, client=("127.0.0.1", 50000))
+    page = client.get("/login")
+    import re
+
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert match
+    csrf = match.group(1)
     response = client.post(
         "/setup",
-        data={"username": "freshadmin", "password": "fresh-admin-pass"},
+        data={"username": "freshadmin", "password": "fresh-admin-pass", "csrf_token": csrf},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -35,7 +41,7 @@ def test_setup_creates_admin_on_clean_data_dir(tmp_path, monkeypatch):
 
     blocked = client.post(
         "/setup",
-        data={"username": "another", "password": "another-pass-1"},
+        data={"username": "another", "password": "another-pass-1", "csrf_token": csrf},
         follow_redirects=False,
     )
     assert blocked.status_code == 403

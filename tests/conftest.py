@@ -12,6 +12,8 @@ os.environ.setdefault(
     os.path.join(tempfile.mkdtemp(prefix="voxyrn-test-users-"), "users.json"),
 )
 
+import re
+
 import pytest
 
 
@@ -22,3 +24,10 @@ def _reset_groq_pool_singleton():
     gp._pool_singleton = None
     yield
     gp._pool_singleton = None
+
+
+def login_form_csrf(client) -> str:
+    page = client.get("/login")
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page.text or "")
+    assert match, "login page missing csrf_token"
+    return match.group(1)

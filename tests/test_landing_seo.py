@@ -132,9 +132,12 @@ def test_logged_in_home_goes_to_dashboard():
     reset_rate_limits()
     ensure_bootstrap_admin()
     client = TestClient(app)
+    from tests.conftest import login_form_csrf
+
+    form_csrf = login_form_csrf(client)
     login = client.post(
         "/login",
-        data={"username": "admin", "password": "test-password-123"},
+        data={"username": "admin", "password": "test-password-123", "csrf_token": form_csrf},
         follow_redirects=False,
     )
     assert login.status_code == 303

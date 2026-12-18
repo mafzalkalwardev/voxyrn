@@ -33,6 +33,12 @@ MemoryHigh=6G
 NoNewPrivileges=true
 PrivateTmp=true
 BindPaths=/tmp/.X11-unix
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@APP_DIR@/data @APP_DIR@/logs @APP_DIR@/models @APP_DIR@/chrome_profiles @APP_DIR@/connected_calls @APP_DIR@/failed_calls @APP_DIR@/voicemail_calls /run/voxyrn
+PrivateDevices=false
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

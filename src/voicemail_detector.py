@@ -378,18 +378,18 @@ class BeepDetector:
         if n < 64:
             return False
 
-        # Hamming window to reduce spectral leakage
+        # Hamming window to reduce FFT leakage
         windowed = frame * np.hamming(n)
-        spectrum = np.abs(np.fft.rfft(windowed))
+        mag = np.abs(np.fft.rfft(windowed))
         freqs = np.fft.rfftfreq(n, d=1.0 / samplerate)
 
-        if len(spectrum) < 2 or spectrum.sum() == 0:
+        if len(mag) < 2 or mag.sum() == 0:
             return False
 
         # Energy in beep band vs total
         mask_beep = (freqs >= self.config.beep_low_hz) & (freqs <= self.config.beep_high_hz)
-        energy_beep = float(spectrum[mask_beep].sum())
-        energy_total = float(spectrum.sum())
+        energy_beep = float(mag[mask_beep].sum())
+        energy_total = float(mag.sum())
 
         ratio = energy_beep / energy_total if energy_total > 0 else 0.0
         return ratio >= self.config.energy_ratio_threshold

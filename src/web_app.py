@@ -25,6 +25,8 @@ from typing import List, Optional
 
 from urllib.parse import parse_qs, quote as _url_quote
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
@@ -52,6 +54,12 @@ logger = logging.getLogger("GoogleVoiceAgent.WebApp")
 # App bootstrap
 # ---------------------------------------------------------------------------
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    await _web_startup()
+    yield
+
+
 app = FastAPI(
     title="Voxyrn — Always-On Sales Automation",
     description=(
@@ -60,6 +68,7 @@ app = FastAPI(
     ),
     docs_url=None,
     redoc_url=None,
+    lifespan=_lifespan,
 )
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -85,6 +94,8 @@ def _jinja_user(request: Request):
     return getattr(getattr(request, "state", None), "user", None)
 
 
+# Callable for authenticated pages: {{ csrf_token(request) }}.
+# Login/setup pass a string "csrf_token" in the template context (shadows this global).
 templates.env.globals["csrf_token"] = _jinja_csrf
 templates.env.globals["current_user"] = _jinja_user
 
@@ -113,6 +124,7 @@ def _is_public(path: str, method: str) -> bool:
     path = _normalize_path(path)
     if method in {"GET", "HEAD"} and (path in _PUBLIC_GET or path.startswith("/static/")):
         return True
+    # POST /login and /setup stay reachable without a session, but CSRF is checked below.
     return method == "POST" and path in {"/login", "/setup"}
 
 
@@ -603,14 +615,19 @@ def _build_run_args(
 # ---------------------------------------------------------------------------
 
 def _login_context(request: Request, *, error: str = "", next_url: str = "/dashboard") -> dict:
-    from src.auth import client_ip, safe_next, setup_allowed, too_many_attempts, users_exist
+    from src.auth import client_ip, new_csrf_token, safe_next, setup_allowed, too_many_attempts, users_exist
 
+    token = str(request.session.get("csrf") or "")
+    if not token:
+        token = new_csrf_token()
+        request.session["csrf"] = token
     return {
         "error": error,
         "setup_mode": setup_allowed(request),
         "has_users": users_exist(),
         "locked": too_many_attempts(client_ip(request)),
         "next_url": safe_next(next_url),
+        "csrf_token": token,
     }
 
 
@@ -880,11 +897,12 @@ async def dashboard(request: Request):
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, next: str = "/dashboard"):
-    from src.auth import ensure_bootstrap_admin, safe_next
+    from src.auth import ensure_bootstrap_admin, new_csrf_token, safe_next
 
     ensure_bootstrap_admin()
     if getattr(request.state, "user", None):
         return RedirectResponse(safe_next(next), status_code=303)
+    request.session["csrf"] = new_csrf_token()
     return templates.TemplateResponse(request, "login.html", _login_context(request, next_url=next))
 
 
@@ -894,6 +912,7 @@ async def login_submit(
     username: str = Form(""),
     password: str = Form(""),
     next: str = Form("/dashboard"),
+    csrf_token: str = Form(""),
 ):
     from src.auth import (
         authenticate,
@@ -905,8 +924,17 @@ async def login_submit(
         record_failure,
         safe_next,
         too_many_attempts,
+        tokens_match,
     )
 
+    expected = str(request.session.get("csrf") or "")
+    if not tokens_match(expected, csrf_token):
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            _login_context(request, error="CSRF check failed. Reload the page and try again.", next_url=next),
+            status_code=403,
+        )
     ip = client_ip(request)
     if too_many_attempts(ip):
         return templates.TemplateResponse(
@@ -944,16 +972,26 @@ async def setup_admin(
     request: Request,
     username: str = Form(""),
     password: str = Form(""),
+    csrf_token: str = Form(""),
 ):
     from src.auth import (
         cookie_secure,
         create_user,
         new_csrf_token,
         setup_allowed,
+        tokens_match,
     )
 
     if not setup_allowed(request):
         raise HTTPException(status_code=403, detail="First-run setup is not available on this connection")
+    expected = str(request.session.get("csrf") or "")
+    if not tokens_match(expected, csrf_token):
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            _login_context(request, error="CSRF check failed. Reload the page and try again."),
+            status_code=403,
+        )
     try:
         user = create_user(username, password, role="admin")
     except ValueError as exc:
@@ -2362,7 +2400,6 @@ def _server_port(default: int = 8000) -> int:
     return port
 
 
-@app.on_event("startup")
 async def _web_startup() -> None:
     logger.info("Voxyrn console build=%s (contacts API: /api/contacts/list)", WEB_APP_BUILD)
     try:

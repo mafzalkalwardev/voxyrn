@@ -8,10 +8,8 @@ from pathlib import Path
 
 from src.paths import runtime_base
 
-# Small, operator-editable list. Not exhaustive and not legal advice.
-_DEFAULT_BRANDS = (
-    "Spectrum",
-    "Spectrum Business",
+# Bundled defaults live in config/watched_brands.json (operators may overlay under runtime data/).
+_FALLBACK_BRANDS = (
     "AT&T",
     "Verizon",
     "Comcast",
@@ -25,21 +23,26 @@ _DEFAULT_BRANDS = (
 )
 
 
+def _bundled_brands_path() -> Path:
+    return Path(__file__).resolve().parents[1] / "config" / "watched_brands.json"
+
+
 def watched_brands() -> list[str]:
     raw = os.getenv("VOXYRN_WATCHED_BRANDS", "").strip()
     if raw:
         return [part.strip() for part in raw.split(",") if part.strip()]
-    path = runtime_base() / "data" / "watched_brands.json"
-    if path.is_file():
+    for path in (runtime_base() / "data" / "watched_brands.json", _bundled_brands_path()):
+        if not path.is_file():
+            continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            data = None
+            continue
         if isinstance(data, list):
             return [str(item).strip() for item in data if str(item).strip()]
         if isinstance(data, dict) and isinstance(data.get("brands"), list):
             return [str(item).strip() for item in data["brands"] if str(item).strip()]
-    return list(_DEFAULT_BRANDS)
+    return list(_FALLBACK_BRANDS)
 
 
 def brand_impersonation_warnings(text: str, company_name: str = "") -> list[str]:

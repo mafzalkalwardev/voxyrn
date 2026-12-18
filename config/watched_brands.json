@@ -1,0 +1,15 @@
+{
+  "brands": [
+    "AT&T",
+    "Verizon",
+    "Comcast",
+    "Xfinity",
+    "T-Mobile",
+    "FedEx",
+    "UPS",
+    "Amazon",
+    "Google",
+    "Microsoft"
+  ],
+  "note": "Add well-known brands you must not impersonate. Optional overlay: data/watched_brands.json at runtime."
+}

@@ -311,7 +311,10 @@ def check_piper_voice(model_path: Optional[str] = None) -> CheckResult:
     if engine not in {"piper", "piper-tts"}:
         return CheckResult("Piper Voice", "ok", f"TTS engine is '{engine or 'edge'}'; Piper model is not required")
     try:
-        import piper  # noqa: F401
+        try:
+            import piper_tts  # noqa: F401
+        except ImportError:
+            import piper  # noqa: F401
     except ImportError:
         return CheckResult(
             "Piper Voice", "fail",

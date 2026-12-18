@@ -1,6 +1,6 @@
 """Match a mailbox greeting against clips saved from earlier calls.
 
-The fingerprint is a normalized band spectrum. No extra model is required.
+The fingerprint is a normalized band-energy profile. No extra model is required.
 Only clips already labeled as a mailbox are stored.
 """
 

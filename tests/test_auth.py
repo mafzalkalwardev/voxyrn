@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from src.auth import ensure_bootstrap_admin, reset_rate_limits
 from src.web_app import app
+from tests.conftest import login_form_csrf
 
 
 def setup_function():
@@ -29,9 +30,14 @@ def test_login_and_logout_round_trip():
     denied = client.post("/api/settings", json={"agent_name": "Nope"})
     assert denied.status_code == 401
 
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert "csrf_token" in page.text
+    form_csrf = login_form_csrf(client)
+
     login = client.post(
         "/login",
-        data={"username": "admin", "password": "test-password-123"},
+        data={"username": "admin", "password": "test-password-123", "csrf_token": form_csrf},
         follow_redirects=False,
     )
     assert login.status_code == 303
@@ -55,9 +61,10 @@ def test_login_and_logout_round_trip():
 
 def test_bad_password_is_rejected():
     client = TestClient(app)
+    csrf = login_form_csrf(client)
     response = client.post(
         "/login",
-        data={"username": "admin", "password": "not-the-password"},
+        data={"username": "admin", "password": "not-the-password", "csrf_token": csrf},
     )
     assert response.status_code == 401
     assert "not accepted" in response.text
@@ -67,24 +74,27 @@ def test_login_rate_limit():
     client = TestClient(app)
     last = None
     for _ in range(8):
+        csrf = login_form_csrf(client)
         last = client.post(
             "/login",
-            data={"username": "admin", "password": "wrong-password"},
+            data={"username": "admin", "password": "wrong-password", "csrf_token": csrf},
         )
     assert last is not None
     assert last.status_code == 401
+    csrf = login_form_csrf(client)
     locked = client.post(
         "/login",
-        data={"username": "admin", "password": "test-password-123"},
+        data={"username": "admin", "password": "test-password-123", "csrf_token": csrf},
     )
     assert locked.status_code == 429
 
 
 def test_admin_can_create_operator():
     client = TestClient(app)
+    csrf = login_form_csrf(client)
     login = client.post(
         "/login",
-        data={"username": "admin", "password": "test-password-123"},
+        data={"username": "admin", "password": "test-password-123", "csrf_token": csrf},
         follow_redirects=False,
     )
     assert login.status_code == 303
@@ -102,9 +112,14 @@ def test_admin_can_create_operator():
     assert "operator.one" in created.text
 
     other = TestClient(app)
+    other_csrf = login_form_csrf(other)
     other_login = other.post(
         "/login",
-        data={"username": "operator.one", "password": "operator-pass-1"},
+        data={
+            "username": "operator.one",
+            "password": "operator-pass-1",
+            "csrf_token": other_csrf,
+        },
         follow_redirects=False,
     )
     assert other_login.status_code == 303

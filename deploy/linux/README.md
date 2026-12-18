@@ -188,6 +188,10 @@ sudo chmod 600 /opt/voxyrn/data/seed_passwords/*.password
 
 `data/users.json`, `data/lead_crm.json`, `data/call_scripts.json`, and `chrome_profiles/tony` stay in place. Confirm tony is still the line 1 profile before the first multi-line run. Open Admin CRM and Lines after login, assign scripts and lead lists, and import CSVs with the matching list name.
 
+## Chromium no-sandbox note
+
+`voxyrn.service` sets `VOXYRN_CHROMIUM_NO_SANDBOX=1` because `NoNewPrivileges=true` blocks Chromium's setuid sandbox. That widens the blast radius if a malicious page escapes the browser. Prefer keeping the console off the public internet (nginx + auth only), and move scale-out traffic to the carrier telephony backend instead of stacking Google accounts.
+
 ## 8. Operators
 
 The admin created from `VOXYRN_ADMIN_PASSWORD` opens **Users** and adds operator accounts. Passwords are PBKDF2-SHA256 hashes in `data/users.json`. Login attempts are limited to 8 failures per 15 minutes per IP in this process.

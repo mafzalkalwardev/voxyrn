@@ -1,0 +1,25 @@
+[project]
+name = "voxyrn"
+version = "0.2.0"
+description = "Self-hosted AI outbound dialer console"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
+files = ["src/compliance.py", "src/auth.py", "src/rust_core.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

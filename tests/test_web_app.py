@@ -59,9 +59,17 @@ def client(tmp_path_factory):
         reset_rate_limits()
         ensure_bootstrap_admin()
         raw = TestClient(app)
+        from tests.conftest import login_form_csrf
+
+        form_csrf = login_form_csrf(raw)
         login = raw.post(
             "/login",
-            data={"username": "admin", "password": "test-password-123", "next": "/dashboard"},
+            data={
+                "username": "admin",
+                "password": "test-password-123",
+                "next": "/dashboard",
+                "csrf_token": form_csrf,
+            },
             follow_redirects=False,
         )
         assert login.status_code == 303, login.text
@@ -92,9 +100,16 @@ def test_pending_user_cannot_start_dialing(client):
     assert "voxyrn_to_gv_1" in lines.text
     assert ":99" not in lines.text
     raw = TestClient(app)
+    from tests.conftest import login_form_csrf
+
+    form_csrf = login_form_csrf(raw)
     login = raw.post(
         "/login",
-        data={"username": "pending.agent", "password": "pending-pass-1"},
+        data={
+            "username": "pending.agent",
+            "password": "pending-pass-1",
+            "csrf_token": form_csrf,
+        },
         follow_redirects=False,
     )
     assert login.status_code == 303
