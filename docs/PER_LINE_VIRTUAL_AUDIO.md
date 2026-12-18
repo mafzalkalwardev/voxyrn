@@ -18,7 +18,7 @@ Each numbered Chrome profile uses the full WASAPI playback and microphone names 
 
 The tone test sends a 0.5-second tone. Each intended mic must show at least **0.05** at the injected frequency. Each other mic must stay below **0.005**. The Chrome check opens and closes one profile at a time and must report the configured mic. The **Preflight Checks** page displays the latest tone peak, Chrome track label, and passive connected-call mic peak for each line. The connected-call check measures samples on the mic without injecting another tone or saving its audio. Confirm delivery from the destination phone.
 
-When the tone and Chrome checks pass, run one live test at a time using an authorized test number. The command prompts before dialing.
+When the tone and Chrome checks pass, run one live test at a time using an authorized test number. The command prompts before dialing and plays a fixed phrase with the configured TTS engine, so the audio test can run without an LLM API key.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/live_mic_sweep.py gv_1 --phone <authorized-E164-number>

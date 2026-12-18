@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import subprocess
+import re
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,7 +16,58 @@ from src.line_audio import (
     check_tone,
     configure_mixer,
     measure_tone,
+    playback_index,
+    read_status,
 )
+
+
+def test_phone(profile: str, phone: str) -> int:
+    from src.call_session import CallSession, CallState
+    from src.config import Config
+    from src.google_voice import GoogleVoiceBrowser
+    from src.realtime_tts import save_tts_wav
+    from src.voice_playback import play_wav_to_device
+
+    route = account_route(profile)
+    if route is None:
+        raise RuntimeError("Numbered Google Voice profiles require Windows")
+    answer = input(f"Call {phone} from {profile} and play a short audio test? Type YES: ")
+    if answer.strip() != "YES":
+        return 1
+
+    cfg = Config()
+    with tempfile.TemporaryDirectory(prefix="voxyrn-line-test-") as tmp:
+        phrase = Path(tmp) / "line-test.wav"
+        save_tts_wav(
+            "This is the Voxyrn audio test. If you can hear this clearly, the microphone route is working.",
+            phrase, engine=cfg.tts_engine, voice=cfg.tts_voice, piper_model_path=cfg.piper_model_path,
+        )
+        browser = GoogleVoiceBrowser(profile_name=profile)
+        dialed = False
+        try:
+            browser.launch()
+            if not browser.is_logged_in():
+                raise RuntimeError(f"{profile}: sign in to Google Voice before placing the test call")
+            session = CallSession(phone=phone, contact_name="Audio test")
+            session.transition(CallState.DIALING)
+            dialed = browser.dial_number(phone)
+            if not dialed:
+                raise RuntimeError(f"{profile}: Google Voice did not start the test call")
+            if browser.detect_call_state(session, timeout=30, poll_interval=0.5) != CallState.CONNECTED:
+                raise RuntimeError(f"{profile}: the test phone did not connect")
+            browser.start_line_monitor()
+            browser.unmute_call_microphone()
+            play_wav_to_device(phrase, playback_index(route["loopback_device"]))
+        finally:
+            try:
+                if dialed:
+                    browser.hangup_call()
+            finally:
+                browser.close()
+
+    peak = read_status(profile).get("live_mic_peak", 0)
+    print(f"{profile}: connected-call microphone peak {peak:.4f}. Confirm audibility on the test phone.")
+    return int(peak < 0.05)
 
 
 def main() -> int:
@@ -30,10 +82,13 @@ def main() -> int:
     if args.phone:
         if len(args.profiles) != 1 or args.chrome or args.isolation:
             parser.error("--phone takes exactly one profile and uses its own Chrome session")
-        return subprocess.call([
-            sys.executable, "-m", "src.main", "--profile", args.profiles[0],
-            "--safe-test", args.phone, "--no-headless",
-        ], cwd=ROOT)
+        if not re.fullmatch(r"\+[1-9]\d{6,14}", args.phone):
+            parser.error("--phone requires an E.164 destination such as +15555550100")
+        try:
+            return test_phone(args.profiles[0], args.phone)
+        except (EOFError, RuntimeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
 
     routes = []
     failed = False
@@ -52,8 +107,6 @@ def main() -> int:
         try:
             if args.chrome:
                 from src.google_voice import GoogleVoiceBrowser
-                from src.line_audio import read_status
-
                 browser = GoogleVoiceBrowser(profile_name=profile)
                 try:
                     browser.launch()
