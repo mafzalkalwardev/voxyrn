@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -126,6 +127,11 @@ def _parse_args() -> argparse.Namespace:
         "--force",
         action="store_true",
         help="Allow --diagnose-call-state to dial a number other than SAFE_TEST_NUMBER.",
+    )
+    p.add_argument(
+        "--gv-selftest",
+        action="store_true",
+        help="Open Google Voice and check DOM selectors for drift without dialing.",
     )
     p.add_argument(
         "--no-resume",
@@ -1764,6 +1770,20 @@ def main() -> None:
     if args.diagnose_call_state:
         _run_call_state_diagnostic(args, cfg)
         return
+
+    if args.gv_selftest:
+        from src.google_voice import GoogleVoiceBrowser
+        from src.gv_policy import warn_multi_line_if_enabled
+
+        warn_multi_line_if_enabled()
+        browser = GoogleVoiceBrowser(profile_name=args.profile or cfg.profile_name, headless=False)
+        try:
+            browser.launch()
+            report = browser.selftest_selectors()
+        finally:
+            browser.close()
+        print(json.dumps(report, indent=2))
+        raise SystemExit(0 if report.get("ok") else 2)
 
     # ---- Safe one-number test mode ----
     if args.safe_test:

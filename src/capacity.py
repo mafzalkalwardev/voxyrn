@@ -131,7 +131,12 @@ def max_agents() -> int:
 
 
 def configured_line_count() -> int:
-    """How many Chrome profiles the admin armed. Hard ceiling is 7."""
+    """How many Chrome profiles the admin armed. Hard ceiling is 7.
+
+    When GV_ALLOW_MULTI_LINE is unset/false, concurrency is forced to 1.
+    """
+    from src.gv_policy import effective_gv_concurrency, gv_allow_multi_line, warn_multi_line_if_enabled
+
     raw = os.getenv("VOXYRN_LINES", "").strip()
     if not raw:
         path = runtime_base() / "data" / "lines.json"
@@ -146,7 +151,10 @@ def configured_line_count() -> int:
         count = int(raw)
     except ValueError:
         count = 1
-    return max(1, min(7, count))
+    count = max(1, min(7, count))
+    if gv_allow_multi_line() and count > 1:
+        warn_multi_line_if_enabled()
+    return effective_gv_concurrency(count)
 
 
 def sustainable_lines() -> int:

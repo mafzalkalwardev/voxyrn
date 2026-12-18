@@ -37,6 +37,7 @@ def test_csv_import_keeps_dnc_and_scopes_the_agent(tmp_path, monkeypatch):
 
 
 def test_lines_share_one_account_and_warn_past_capacity(tmp_path, monkeypatch):
+    monkeypatch.setenv("GV_ALLOW_MULTI_LINE", "1")
     monkeypatch.setenv("VOXYRN_LINES", "7")
     monkeypatch.setenv("VOXYRN_DISPLAY", ":98")
     monkeypatch.delenv("VOXYRN_SEPARATE_DISPLAYS", raising=False)

@@ -1,7 +1,7 @@
 """Per-account call pacing so a Google Voice number is not hammered.
 
-Defaults: at least 45 seconds between calls on the same account, and at most
-30 calls per rolling hour. Both are environment overrides.
+Defaults are conservative: at least 60 seconds between calls on the same account,
+and at most 15 calls per rolling hour. Both are environment overrides.
 """
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ class AccountPacer:
         self._recent: dict[str, deque[float]] = {}
 
     def min_gap_s(self) -> float:
-        return max(0.0, float(_int_env("ACCOUNT_MIN_GAP_SECONDS", 45)))
+        return max(0.0, float(_int_env("ACCOUNT_MIN_GAP_SECONDS", 60)))
 
     def max_per_hour(self) -> int:
-        return max(1, _int_env("ACCOUNT_MAX_CALLS_PER_HOUR", 30))
+        return max(1, _int_env("ACCOUNT_MAX_CALLS_PER_HOUR", 15))
 
     def allow(self, account_id: str, now: float | None = None) -> tuple[bool, str]:
         """Return whether this account may dial now, and a short reason if not."""

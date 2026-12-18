@@ -2366,6 +2366,12 @@ def _server_port(default: int = 8000) -> int:
 async def _web_startup() -> None:
     logger.info("Voxyrn console build=%s (contacts API: /api/contacts/list)", WEB_APP_BUILD)
     try:
+        from src.gv_policy import warn_multi_line_if_enabled
+
+        warn_multi_line_if_enabled()
+    except Exception:
+        logger.exception("Could not evaluate GV multi-line policy")
+    try:
         from src.rust_core import native_implementation, native_library_path
 
         impl = native_implementation()

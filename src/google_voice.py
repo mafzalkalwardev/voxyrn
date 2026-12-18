@@ -104,7 +104,8 @@ _WDM_LOCK_STALE_SECONDS = 5 * 60
 # ---------------------------------------------------------------------------
 # Selector banks — each group is tried in order; first visible match wins
 # ---------------------------------------------------------------------------
-_SEL = {
+# Single selector table used by dialing and `python -m src.main --gv-selftest`.
+SELECTOR_TABLE = {
     "login_indicator": [
         '[aria-label="Google Account"]',
         'img[alt="profile photo"]',
@@ -206,6 +207,7 @@ _SEL = {
         'textarea[placeholder*="reason" i]',
     ],
 }
+_SEL = SELECTOR_TABLE
 
 _SCREENING_PAGE_PHRASES = (
     "screening service",
@@ -405,6 +407,46 @@ class GoogleVoiceBrowser:
                 pass
             self.driver = None
 
+    def selftest_selectors(self) -> dict:
+        """Open Voice and report which selector groups still match — no dialing."""
+        report: dict = {"ok": False, "url": "", "groups": {}, "missing": [], "challenge": False}
+        if not self.driver:
+            report["error"] = "browser_unavailable"
+            return report
+        try:
+            self.driver.get(GV_URL)
+            time.sleep(2)
+        except WebDriverException as exc:
+            report["error"] = str(exc)
+            return report
+        url = self.driver.current_url or ""
+        report["url"] = url
+        if is_google_verification_challenge(url):
+            report["challenge"] = True
+            report["error"] = "verification_required"
+            logger.error(
+                "GV self-test stopped: Google challenge at %s (no automatic retry)",
+                url,
+            )
+            return report
+        for group, selectors in SELECTOR_TABLE.items():
+            hits = []
+            for sel in selectors:
+                try:
+                    if sel.startswith("xpath:"):
+                        els = self.driver.find_elements(By.XPATH, sel[len("xpath:") :])
+                    else:
+                        els = self.driver.find_elements(By.CSS_SELECTOR, sel)
+                    if any(el.is_displayed() for el in els):
+                        hits.append(sel)
+                except WebDriverException:
+                    continue
+            report["groups"][group] = hits
+            if not hits:
+                report["missing"].append(group)
+        report["ok"] = "login_indicator" in report["groups"] and bool(report["groups"]["login_indicator"])
+        return report
+
     def recover_session(self, login_timeout: float = 120.0) -> bool:
         """Restart Chrome after a WebDriver failure. Returns True if logged in."""
         logger.warning("Recovering Google Voice browser session after WebDriver error")
@@ -472,14 +514,14 @@ class GoogleVoiceBrowser:
                         return "ready"
                     url = self.driver.current_url or ""
                     if is_google_verification_challenge(url):
-                        if not verification_logged:
-                            logger.warning(
-                                "Google verification required for %s; complete it in the Chrome window",
-                                email,
-                            )
-                            verification_logged = True
-                        time.sleep(1)
-                        continue
+                        logger.error(
+                            "Google verification/challenge detected for %s at %s. "
+                            "Stopping this line cleanly — no automatic retry. "
+                            "Complete verification manually, then restart the line.",
+                            email,
+                            url,
+                        )
+                        return "verification_required"
                     on_password = "/challenge/pwd" in (urlparse(url).path or "").lower()
                     if not email_sent and not on_password:
                         visible = self._first_of(_EMAIL_SELECTORS)
