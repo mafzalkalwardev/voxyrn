@@ -1329,7 +1329,30 @@ async def favicon():
 
 @app.get("/preflight", response_class=HTMLResponse)
 async def preflight_page(request: Request):
-    return templates.TemplateResponse(request, "preflight.html", {})
+    import re
+
+    from src.gv_accounts import load_accounts
+    from src.line_audio import read_status
+
+    rows = []
+    for account in load_accounts():
+        profile = account["profile_name"]
+        if not account["enabled"] or not re.fullmatch(r"gv_\d+", profile, re.IGNORECASE):
+            continue
+        status = read_status(profile)
+        if any(
+            (status.get(field) or "") != account[field]
+            for field in ("loopback_device", "capture_device", "loopback_wasapi_name", "loopback_endpoint_id")
+        ):
+            status = {}
+        rows.append({
+            "profile": profile,
+            "playback": account["loopback_device"],
+            "wasapi_name": account["loopback_wasapi_name"],
+            "microphone": account["capture_device"],
+            "status": status,
+        })
+    return templates.TemplateResponse(request, "preflight.html", {"audio_lines": rows})
 
 
 @app.get("/settings", response_class=HTMLResponse)

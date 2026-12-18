@@ -20,13 +20,30 @@ def paired_capture_hint(loopback_hint: str | None) -> str:
     if not hint:
         return ""
     lowered = hint.lower()
+    if line := re.fullmatch(r"line\s*(\d+)\s+playback(?:\s*\(.+\))?", lowered):
+        return f"Line{line[1]} Mic"
+
+    # Voicemeeter VAIO Speakers → Voicemeeter Out N (Chrome mic).
+    if "voicemeeter" in lowered and "point" not in lowered:
+        if "out" in lowered and re.search(r"out\s*\d", lowered):
+            return hint
+        return "Voicemeeter Out 1"
+
+    # Standalone VB-Audio Point cable.
+    if "point" in lowered and "voicemeeter point" not in lowered:
+        if "input" in lowered:
+            return hint
+        return "Input (VB-Audio Point)"
+
     # VB-CABLE playback may be labeled "CABLE Input", "CABLE In 16 Ch", or
     # "Speakers (VB-Audio Virtual Cable)" — Chrome still reads CABLE Output.
-    if "cable" in lowered or "vb-audio" in lowered or "vb audio" in lowered:
+    if "cable" in lowered or "virtual cable" in lowered:
+        if cable := re.search(r"\bcable[- ]([a-d])\s+(?:input|in)\b", lowered):
+            return f"CABLE-{cable[1].upper()} Output"
         if (
             "input" in lowered
             or re.search(r"\bin\b", lowered)
-            or ("speakers" in lowered and "vb" in lowered)
+            or "speakers" in lowered
         ):
             return "CABLE Output"
     return re.sub("input", "Output", hint, flags=re.IGNORECASE)

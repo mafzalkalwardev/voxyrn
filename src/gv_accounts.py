@@ -155,6 +155,10 @@ def _normalize(row: dict[str, Any]) -> dict[str, Any]:
         "capture_device": map_windows_audio_name(
             str(row.get("capture_device") or ""), kind="capture"
         ),
+        "voicemeeter_strip": row.get("voicemeeter_strip"),
+        "voicemeeter_bus": str(row.get("voicemeeter_bus") or "").strip().upper(),
+        "loopback_endpoint_id": str(row.get("loopback_endpoint_id") or "").strip(),
+        "loopback_wasapi_name": str(row.get("loopback_wasapi_name") or "").strip(),
         "enabled": bool(row.get("enabled", True)),
         "password_enc": str(row.get("password_enc") or ""),
     }
@@ -194,6 +198,10 @@ def save_account(payload: dict[str, Any]) -> dict[str, Any]:
     current = next((row for row in existing if row["id"] == account_id), None)
     merged = dict(current or {})
     merged.update({k: v for k, v in payload.items() if k != "password"})
+    if current is not None and merged["loopback_device"] != current["loopback_device"]:
+        for field in ("loopback_wasapi_name", "loopback_endpoint_id"):
+            if field not in payload:
+                merged.pop(field, None)
     merged["id"] = account_id
     if payload.get("password"):
         merged["password_enc"] = _protect(str(payload["password"]))

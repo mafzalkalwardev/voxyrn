@@ -4,7 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-LOG = Path(r"C:\Users\Administrator\Desktop\voxyrn\logs\system_play_wav.log")
+ROOT = Path(__file__).resolve().parents[2]
+LOG = ROOT / "logs" / "system_play_wav.log"
 
 
 def main() -> int:
@@ -15,22 +16,27 @@ def main() -> int:
         import numpy as np
 
         wav = Path(sys.argv[1])
-        hint = (sys.argv[2] if len(sys.argv) > 2 else "CABLE In").lower()
+        hint = sys.argv[2] if len(sys.argv) > 2 else "CABLE In"
         data, rate = sf.read(str(wav), dtype="float32")
         if getattr(data, "ndim", 1) > 1:
             data = data.mean(axis=1)
-        idx = None
-        for i, d in enumerate(sd.query_devices()):
-            name = d["name"].lower()
-            if d["max_output_channels"] <= 0:
-                continue
-            if hint in name or ("cable in" in name) or ("cable input" in name):
-                idx = i
-                break
-            if idx is None and "virtual cable" in name and "speakers" in name:
-                idx = i
-        if idx is None:
-            raise RuntimeError("No CABLE Input device in PortAudio device list")
+        sys.path.insert(0, str(ROOT))
+        from src.line_audio import exact_wasapi_device
+
+        if hint.casefold() == "cable in":
+            names = ("CABLE In 16 Ch (VB-Audio Virtual Cable)", "CABLE Input (VB-Audio Virtual Cable)")
+            candidates = {device["name"] for device in sd.query_devices() if device["name"] in names}
+            if len(candidates) != 1:
+                raise RuntimeError("Set the full VB-CABLE playback endpoint name")
+            hint = candidates.pop()
+        endpoint_id = sys.argv[3] if len(sys.argv) > 3 else ""
+        idx = exact_wasapi_device(sd, hint, capture=False, endpoint_id=endpoint_id)
+        target_rate = int(sd.query_devices(idx)["default_samplerate"])
+        if target_rate != rate:
+            from src.voice_playback import _resample_audio
+
+            data = _resample_audio(data, int(rate), target_rate)
+            rate = target_rate
         sd.play(np.asarray(data, dtype="float32"), int(rate), device=idx, blocking=True)
         LOG.write_text(f"PLAY_OK device={idx} file={wav}\n", encoding="utf-8")
         return 0

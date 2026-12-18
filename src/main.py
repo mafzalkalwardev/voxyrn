@@ -463,6 +463,13 @@ def _run_call(
     )
 
     if final_state == CallState.CONNECTED:
+        if getattr(browser, "line_route", None) is not None:
+            try:
+                browser.start_line_monitor()
+            except Exception:
+                browser.hangup_call()
+                raise
+            browser.unmute_call_microphone()
         publish_live_call(
             phase="connected",
             phone=phone,
@@ -641,6 +648,8 @@ def _run_call(
         if final_state == CallState.FAILED and browser.is_call_active():
             browser.hangup_call()
 
+    if getattr(browser, "line_route", None) is not None:
+        browser.stop_line_monitor()
     if session.outcome not in {"no_answer", "voicemail"}:
         session.outcome = session.state.value
     call_logger.log_session(session)
@@ -1434,6 +1443,7 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
         python -m src.main --safe-test +15551234567
     """
     import sys
+    from src.line_audio import account_route, acquire_line_session, check_tone, configure_mixer
 
     phone = args.safe_test.strip()
     if not phone.startswith("+"):
@@ -1446,7 +1456,14 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     print("=" * 60)
     print(f"\n  Target number: {phone}\n")
     print("Running preflight checks first...\n")
-    exit_code = _run_preflight(cfg)
+    line_route = account_route(args.profile or cfg.profile_name)
+    if line_route is None:
+        exit_code = _run_preflight(cfg)
+    else:
+        with acquire_line_session():
+            configure_mixer(line_route)
+            print(f"[OK  ] Dedicated route tone peak: {check_tone(line_route):.4f}")
+        exit_code = 0
     if exit_code != 0:
         raise SystemExit(
             "\nPreflight FAILED. Fix the issues above before running a live test."
@@ -1510,7 +1527,14 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     script_dir.mkdir(parents=True, exist_ok=True)
     voicemail_dir.mkdir(parents=True, exist_ok=True)
 
-    loopback_device_index = find_playable_loopback_device(loopback_device)
+    from src.line_audio import playback_index
+
+    if line_route is not None:
+        loopback_device = line_route["loopback_device"]
+        capture_device = "default"
+    loopback_device_index = (
+        playback_index(loopback_device) if line_route else find_playable_loopback_device(loopback_device)
+    )
     loopback_available    = loopback_device_index is not None
     if not loopback_available:
         logger.warning("Loopback device '%s' not found — audio injection disabled.", loopback_device)
@@ -1522,12 +1546,13 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
 
     contact = {"phone": phone, "name": "Safe-Test Contact"}
 
-    capture_device = _prepare_live_call_audio(
-        cfg,
-        loopback_device=loopback_device,
-        capture_device=capture_device,
-        profile_name=profile_name,
-    )
+    if line_route is None:
+        capture_device = _prepare_live_call_audio(
+            cfg,
+            loopback_device=loopback_device,
+            capture_device=capture_device,
+            profile_name=profile_name,
+        )
 
     browser = GoogleVoiceBrowser(profile_name=profile_name, headless=args.headless)
     logger.info("Launching Chrome for safe test call to %s", phone)
@@ -1539,9 +1564,8 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
             browser.close()
             raise SystemExit("Login timed out.")
 
-    # Confirm Chrome sees CABLE Output after Windows default mic was set.
-    _cable_out = loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
-    browser.ensure_microphone_device(_cable_out)
+    if line_route is None:
+        browser.ensure_microphone_device(loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT"))
 
     try:
         _run_call(
@@ -1919,17 +1943,31 @@ def main() -> None:
     from src.agent_fleet import FLEET, prepare_slot_audio
 
     fleet_plan = FLEET.plan(enabled_accounts)
+    from src.line_audio import account_route, playback_index
+
+    line_route = None
     if enabled_accounts:
-        first_account = enabled_accounts[0]
+        if sys.platform == "win32" and not args.dry_run:
+            line_route = account_route(profile_name)
+        first_account = (
+            account_by_profile.get(profile_name.casefold(), enabled_accounts[0])
+            if sys.platform == "win32" else enabled_accounts[0]
+        )
         profile_name = first_account["profile_name"]
-        if fleet_plan.slots:
+        if sys.platform == "win32" and not args.dry_run and line_route is None:
+            line_route = account_route(profile_name)
+        if line_route:
+            loopback_device = line_route["loopback_device"]
+            capture_device = "default"
+        elif fleet_plan.slots:
             loopback_device = fleet_plan.slots[0].loopback_device
             capture_device = fleet_plan.slots[0].capture_device
         else:
             loopback_device = first_account["loopback_device"] or loopback_device
             capture_device = first_account["capture_device"] or capture_device
-        for slot in fleet_plan.slots:
-            prepare_slot_audio(slot)
+        if line_route is None:
+            for slot in fleet_plan.slots:
+                prepare_slot_audio(slot)
         logger.info(
             "Fleet admitted %d of %d Google Voice account(s) (max %d, queued %d): %s",
             len(fleet_plan.slots),
@@ -1942,7 +1980,7 @@ def main() -> None:
     # Auto-route Windows mic/speakers first, then resolve PortAudio cable names.
     # VB-CABLE often renames itself ("CABLE Input" → "CABLE In 16 Ch"); setup alone
     # cannot invent a missing driver, but matching must tolerate those aliases.
-    if not args.dry_run:
+    if not args.dry_run and line_route is None:
         capture_device = _prepare_live_call_audio(
             cfg,
             loopback_device=loopback_device,
@@ -1950,11 +1988,13 @@ def main() -> None:
             profile_name=profile_name,
         )
 
-    loopback_device_index = find_playable_loopback_device(loopback_device)
+    loopback_device_index = (
+        playback_index(loopback_device) if line_route else find_playable_loopback_device(loopback_device)
+    )
     loopback_available = loopback_device_index is not None
     from src.gv_lines import line_count, parallel_profiles
 
-    requested_slots = line_count()
+    requested_slots = 1 if line_route else line_count()
     logger.info(
         "Live agents=%d. Each Google Voice account places %d call at a time. %s",
         requested_slots,
@@ -2121,7 +2161,7 @@ def main() -> None:
         logger.info("All parallel calls complete. Logs: logs/call_logs.csv | Audio: %s/", output_dir)
         return
 
-    first_slot = fleet_plan.slots[0] if fleet_plan.slots else None
+    first_slot = fleet_plan.slots[0] if fleet_plan.slots and line_route is None else None
     browser = GoogleVoiceBrowser(
         profile_name=profile_name,
         headless=args.headless,
@@ -2145,9 +2185,8 @@ def main() -> None:
             browser.close()
             raise SystemExit(f"Google Voice login did not complete: {status}")
 
-    # Confirm Chrome sees CABLE Output after Windows default mic was set.
-    _cable_out = loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
-    browser.ensure_microphone_device(_cable_out)
+    if line_route is None:
+        browser.ensure_microphone_device(loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT"))
 
     logger.info("Logged in. Starting call loop (%d contacts).", len(contacts))
 

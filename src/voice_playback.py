@@ -139,6 +139,11 @@ def _loopback_match_score(device_name: str, name_hint: str, max_output_channels:
 
 def find_loopback_devices(name_hint: str = "CABLE Input") -> list[int]:
     """Return playable-output device indexes matching name_hint, best match first."""
+    if sys.platform == "win32":
+        from src.line_audio import is_dedicated_playback, playback_index
+
+        if is_dedicated_playback(name_hint):
+            return [playback_index(name_hint)]
     scored: list[tuple[int, int]] = []
     for dev in list_audio_devices():
         score = _loopback_match_score(
@@ -361,7 +366,7 @@ def _stream_audio_to_device(
             stop_event=stop_event,
         )
         return
-    if device_index == SYSTEM_CABLE_INDEX or session_needs_system_cable():
+    if device_index == SYSTEM_CABLE_INDEX:
         from src.audio_system_helper import play_numpy_via_system
 
         def _sys_write() -> None:

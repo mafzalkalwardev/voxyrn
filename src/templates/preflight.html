@@ -22,6 +22,29 @@
   </div>
 </div>
 
+{% if audio_lines %}
+<div class="panel" style="margin-top:1.5rem;overflow-x:auto">
+  <div class="panel-header"><h3 class="panel-title">Google Voice line audio</h3></div>
+  <table class="data-table">
+    <thead><tr><th>Profile</th><th>Playback</th><th>Microphone</th><th>Last tone peak</th><th>Chrome track label</th><th>Last call mic peak</th><th>Last check</th></tr></thead>
+    <tbody>
+    {% for line in audio_lines %}
+      {% set status = line.status %}
+      <tr>
+        <td>{{ line.profile }}</td>
+        <td>{{ line.playback }}{% if line.wasapi_name %}<br>{{ line.wasapi_name }}{% endif %}</td>
+        <td>{{ line.microphone }}</td>
+        <td>{{ '%.4f'|format(status.tone_peak) if status.tone_peak is defined and status.tone_peak is not none else '—' }}</td>
+        <td>{{ status.gum_label or '—' }}</td>
+        <td>{{ '%.4f'|format(status.live_mic_peak) if status.live_mic_peak is defined else '—' }}</td>
+        <td>{{ status.error or status.checked_at or 'Pending' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
 <div class="panel" style="max-width:680px;margin-top:1.5rem">
   <div class="panel-header">
     <h3 class="panel-title">What Each Check Validates</h3>

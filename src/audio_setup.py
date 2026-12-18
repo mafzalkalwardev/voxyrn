@@ -429,12 +429,19 @@ def resolve_live_route(
     capture_hint: str = "default",
 ) -> tuple[str, str, Optional[AudioEndpoint], Optional[AudioEndpoint]]:
     """Resolve loopback + capture hints and matching Windows endpoints."""
-    from src.audio_routing import safe_capture_hint
+    from src.audio_routing import is_default_capture_hint, safe_capture_hint
 
     loopback = (loopback_hint or "CABLE Input").strip() or "CABLE Input"
     capture = safe_capture_hint(capture_hint, loopback)
-    mic_hint = paired_or_cable(loopback)
+    # Chrome mic: prefer the account's explicit capture device when set.
+    raw_capture = (capture_hint or "").strip()
+    if raw_capture and not is_default_capture_hint(raw_capture):
+        mic_hint = raw_capture
+    else:
+        mic_hint = paired_or_cable(loopback)
     mic = find_endpoint("Capture", mic_hint)
+    if mic is None and is_default_capture_hint(raw_capture):
+        mic = find_endpoint("Capture", paired_or_cable(loopback))
     speaker = find_speaker_endpoint()
     return loopback, capture, mic, speaker
 
