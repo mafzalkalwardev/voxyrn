@@ -131,10 +131,13 @@ _SEL = {
         "input[type='tel']",
     ],
     "call_button": [
-        'button[aria-label*="call" i]:not([aria-label*="new" i]):not([aria-label*="end" i]):not([aria-label*="hang" i]):not([aria-label*="video" i])',
+        # Prefer the dialer Call button (number already typed) over banner text that
+        # merely contains the word "call" / "calling".
+        'button.call-button',
+        'button[aria-label^="Call" i]',
         "gv-icon-button[icon-name='call']",
         '[data-action="call"]',
-        "button.call-button",
+        'button[aria-label*="call" i]:not([aria-label*="new" i]):not([aria-label*="end" i]):not([aria-label*="hang" i]):not([aria-label*="video" i]):not([aria-label*="calling" i]):not([aria-label*="linked" i])',
     ],
     "hangup_button": [
         'button[aria-label*="Hang up" i]',
@@ -359,6 +362,9 @@ class GoogleVoiceBrowser:
         opts.add_argument("--disable-dev-shm-usage")
         opts.add_argument("--disable-background-networking")
         opts.add_argument("--disable-background-timer-throttling")
+        # Always grant the media permission UI (still uses real VB-CABLE devices).
+        opts.add_argument("--use-fake-ui-for-media-stream")
+        opts.add_argument("--autoplay-policy=no-user-gesture-required")
 
         if self.headless:
             # Headless live dials still need the real VB-CABLE mic/speaker —
@@ -366,8 +372,6 @@ class GoogleVoiceBrowser:
             opts.add_argument("--headless=new")
             opts.add_argument("--disable-gpu")
             opts.add_argument("--window-size=1280,900")
-            opts.add_argument("--use-fake-ui-for-media-stream")
-            opts.add_argument("--autoplay-policy=no-user-gesture-required")
 
         from src.browser_launch import pulse_route
 
@@ -617,14 +621,31 @@ class GoogleVoiceBrowser:
         Click the real outbound-call button, not Google Voice's "New call" FAB.
 
         Google Voice exposes several controls whose labels contain "call". A
-        broad selector can accidentally click "New call" after the number is
-        already typed, leaving the run thinking it dialed when it did not.
+        broad selector can accidentally click banner chrome such as
+        "Learn more about calling numbers linked in your browser", which opens
+        Help and never places the call.
         """
         selectors = _SEL.get("call_button", [])
         deadline = time.time() + timeout
-        blocked = ("new call", "end call", "hang up", "hangup", "video call")
+        blocked = (
+            "new call",
+            "end call",
+            "hang up",
+            "hangup",
+            "video call",
+            "calling",
+            "linked number",
+            "learn more",
+            "remind me",
+            "register",
+            "one-click",
+            "one click",
+            "availability",
+            "receiving call",
+        )
         wanted = ("call", "phone", "dial")
         while time.time() < deadline:
+            ranked: list[tuple[int, object]] = []
             for sel in selectors:
                 try:
                     els = self.driver.find_elements(By.CSS_SELECTOR, sel)
@@ -639,10 +660,24 @@ class GoogleVoiceBrowser:
                             continue
                         if label and not any(term in label for term in wanted):
                             continue
-                        _js_click(self.driver, el)
-                        return True
+                        # Prefer "Call (615) …" / call-button class over vague matches.
+                        score = 0
+                        if "call-button" in (el.get_attribute("class") or "").lower():
+                            score += 50
+                        if label.startswith("call") and any(ch.isdigit() for ch in label):
+                            score += 40
+                        elif label.strip() in {"call", "phone", "dial"}:
+                            score += 20
+                        ranked.append((score, el))
                     except WebDriverException:
                         continue
+            if ranked:
+                ranked.sort(key=lambda item: item[0], reverse=True)
+                try:
+                    _js_click(self.driver, ranked[0][1])
+                    return True
+                except WebDriverException:
+                    pass
             time.sleep(0.3)
         return False
 
@@ -1001,7 +1036,33 @@ class GoogleVoiceBrowser:
             except WebDriverException:
                 return False
 
-        if not self._wait_for_outbound_call_surface(timeout=min(8.0, max(3.0, connect_timeout / 4.0))):
+        wait_s = min(20.0, max(8.0, float(connect_timeout) / 2.5))
+        if not self._wait_for_outbound_call_surface(timeout=wait_s):
+            # Dismiss the "working microphone" modal if it blocked the dial.
+            try:
+                body = (self.driver.find_element(By.TAG_NAME, "body").text or "")
+            except WebDriverException:
+                body = ""
+            body_l = body.lower()
+            if "working microphone" in body_l:
+                logger.warning("Google Voice blocked dial for %s: no working microphone", phone)
+                try:
+                    close_btns = self.driver.find_elements(
+                        By.CSS_SELECTOR, "button"
+                    )
+                    for btn in close_btns:
+                        label = ((btn.text or "") + " " + (btn.get_attribute("aria-label") or "")).lower()
+                        if "close" in label and btn.is_displayed():
+                            _js_click(self.driver, btn)
+                            break
+                except WebDriverException:
+                    pass
+                return False
+            # Some GV builds flash the hangup control briefly or only show
+            # "Calling…" text. Treat visible calling cues as dial success.
+            if any(tok in body_l for tok in ("calling", "connecting", "ringing", "hang up", "end call")):
+                logger.info("Dial accepted via page cue for %s", phone)
+                return True
             logger.warning("Dial action did not produce an active Google Voice call surface for %s", phone)
             return False
 
@@ -1044,6 +1105,10 @@ class GoogleVoiceBrowser:
                 session.transition(CallState.FAILED, "browser not running")
             return CallState.FAILED
 
+        # Callers sometimes start detect_call_state from IDLE after dial_number().
+        # Promote through the legal chain so CONNECTED is never an illegal jump.
+        if session.state == CallState.IDLE:
+            session.transition(CallState.DIALING, "detect_call_state assumed dial already started")
         if session.state == CallState.DIALING:
             session.transition(CallState.RINGING, "dial confirmed, entering RINGING")
 

@@ -23,8 +23,12 @@ logger = logging.getLogger("GoogleVoiceAgent")
 # name. This sentinel means "play with pacat/paplay and PULSE_SINK", not a
 # sounddevice index. It is intentionally outside the PortAudio index range.
 PULSE_OUTPUT_INDEX = -1001
+# RDP sessions on Windows Server often have waveOut=0 while Session 0/SYSTEM
+# can still play into VB-CABLE. This sentinel routes playback via schtasks SYSTEM.
+SYSTEM_CABLE_INDEX = -1002
 _pulse_sink_name = ""
 _pulse_failure = ""
+_SYSTEM_PLAY_LOCK = threading.Lock()
 
 
 def list_audio_devices() -> list[dict]:
@@ -42,9 +46,22 @@ def list_audio_devices() -> list[dict]:
             }
             for i, d in enumerate(sd.query_devices())
         ]
-    except (ImportError, OSError) as exc:
+    except Exception as exc:
         logger.warning("audio devices unavailable (%s)", exc)
         return []
+
+
+def session_needs_system_cable() -> bool:
+    """True when this RDP/user session cannot open PortAudio devices."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import sounddevice as sd
+
+        sd.query_devices()
+        return False
+    except Exception:
+        return True
 
 
 def describe_audio_device(device_index: int) -> str:
@@ -52,6 +69,8 @@ def describe_audio_device(device_index: int) -> str:
     if device_index == PULSE_OUTPUT_INDEX:
         name = _pulse_sink_name or "voxyrn_to_gv"
         return f"[pulse] {name} (PULSE_SINK, not a PortAudio device name)"
+    if device_index == SYSTEM_CABLE_INDEX:
+        return "[system] VB-CABLE Input via Session-0 helper"
     try:
         import sounddevice as sd
 
@@ -145,6 +164,16 @@ def find_loopback_device(name_hint: str = "CABLE Input") -> Optional[int]:
     matches = find_loopback_devices(name_hint)
     if matches:
         return matches[0]
+    if session_needs_system_cable() and (
+        "cable" in (name_hint or "").lower()
+        or "vb-audio" in (name_hint or "").lower()
+        or not (name_hint or "").strip()
+    ):
+        logger.warning(
+            "RDP session has no PortAudio devices; using SYSTEM cable helper for '%s'",
+            name_hint,
+        )
+        return SYSTEM_CABLE_INDEX
     logger.debug("No loopback device matching '%s'", name_hint)
     return None
 
@@ -158,6 +187,8 @@ def probe_output_device(device_index: int, duration_s: float = 0.03) -> tuple[bo
         from src.linux_audio import probe_pulse_sink
 
         return probe_pulse_sink(_pulse_sink_name or "voxyrn_to_gv")
+    if device_index == SYSTEM_CABLE_INDEX:
+        return True, "SYSTEM cable helper available (Session-0 PortAudio)"
     try:
         import numpy as np
         import sounddevice as sd
@@ -329,6 +360,24 @@ def _stream_audio_to_device(
             pulse_sink or _pulse_sink_name or "voxyrn_to_gv",
             stop_event=stop_event,
         )
+        return
+    if device_index == SYSTEM_CABLE_INDEX or session_needs_system_cable():
+        from src.audio_system_helper import play_numpy_via_system
+
+        def _sys_write() -> None:
+            logger.info(
+                "TTS playback via SYSTEM cable helper duration≈%.2fs rate=%d",
+                (len(data) / float(samplerate)) if samplerate else 0.0,
+                int(samplerate),
+            )
+            # schtasks + temp WAVs race under concurrent pairs; serialize Session-0 play.
+            with _SYSTEM_PLAY_LOCK:
+                play_numpy_via_system(data, int(samplerate), device_hint="CABLE In")
+
+        if block:
+            _sys_write()
+        else:
+            threading.Thread(target=_sys_write, daemon=True, name="SystemCableWriter").start()
         return
     import sounddevice as sd
 

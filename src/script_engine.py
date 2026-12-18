@@ -105,18 +105,18 @@ class CallScript:
     pitch: float = 0.0
     pause_seconds: float = 0.15
     compliance: str = (
-        "Hi, this is {agent_name} calling from {company} about {product}. "
-        "If you want me to stop, just say do not call."
+        "Hi, this is {agent_name} with {company} about {product}. "
+        "If you want off the list, just say do not call."
     )
-    opener: str = "Did I reach {first_name}?"
-    qualify: str = "Are you the person who would decide on {product}?"
-    value: str = "Teams use {product} to get the work done without hiring for it."
-    close: str = "I can hold a short time this week. What email should I use for {first_name}?"
+    opener: str = "Hey — did I catch {first_name}?"
+    qualify: str = "You the one who decides on {product}, or should I ask for someone else?"
+    value: str = "We handle the busywork on {product} so your team is not stuck doing it by hand."
+    close: str = "Let's get you started — best email for {first_name}?"
     voicemail: str = (
         "Hi {first_name}, this is {agent_name} at {company}. "
-        "I am calling about {product}. Call us back if you would like to talk. Thank you."
+        "Calling about {product}. Call us back if you want to talk. Thanks."
     )
-    opt_out: str = "I will mark this number do-not-call and I will not phone again."
+    opt_out: str = "Got it — I'll mark this do-not-call and I won't phone again."
     objections: dict[str, str] = field(default_factory=dict)
 
     def line_for(self, key: str, variables: dict[str, str]) -> str:

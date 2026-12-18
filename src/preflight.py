@@ -128,8 +128,34 @@ def check_audio_loopback(device_hint: Optional[str] = None) -> CheckResult:
             detail + " PortAudio is not used; playback goes through pacat and PULSE_SINK.",
         )
     try:
-        from src.voice_playback import find_loopback_devices, list_audio_devices, probe_output_device  # type: ignore
+        from src.voice_playback import (  # type: ignore
+            SYSTEM_CABLE_INDEX,
+            find_loopback_device,
+            find_loopback_devices,
+            list_audio_devices,
+            probe_output_device,
+            session_needs_system_cable,
+        )
+
         devices = list_audio_devices()
+        if not devices and session_needs_system_cable():
+            idx = find_loopback_device(hint)
+            if idx == SYSTEM_CABLE_INDEX:
+                ok, detail = probe_output_device(SYSTEM_CABLE_INDEX)
+                if ok:
+                    return CheckResult(
+                        "Audio Loopback",
+                        "ok",
+                        "RDP session has no PortAudio devices; TTS uses SYSTEM/Session-0 "
+                        f"helper into VB-CABLE ('{hint}'). Reconnect RDP with audiomode=1 "
+                        "(Play on remote computer) so Chrome can also see CABLE Output.",
+                    )
+                return CheckResult("Audio Loopback", "fail", detail)
+            return CheckResult(
+                "Audio Loopback",
+                "fail",
+                "No PortAudio devices in this RDP session and SYSTEM cable helper unavailable.",
+            )
         if not devices:
             return CheckResult(
                 "Audio Loopback", "fail",
@@ -208,6 +234,23 @@ def check_capture_device(device_hint: Optional[str] = None) -> CheckResult:
                 "Run: pip install soundcard",
             )
         except Exception as exc:
+            # RDP sessions often break WASAPI/MMDevice even when VB-CABLE exists.
+            try:
+                from src.audio_setup import list_audio_endpoints
+                from src.voice_playback import session_needs_system_cable
+
+                caps = [e.name for e in list_audio_endpoints("Capture") if (e.state & 0xF) == 1]
+                if session_needs_system_cable() and caps:
+                    return CheckResult(
+                        "Capture Device",
+                        "warn",
+                        "RDP session cannot open capture APIs (waveIn=0). Registry still lists: "
+                        + ", ".join(caps[:6])
+                        + ". Reconnect with audiomode=1 (Play on remote computer) for STT; "
+                        "TTS already works via SYSTEM→CABLE.",
+                    )
+            except Exception:
+                pass
             return CheckResult("Capture Device", "warn", f"WASAPI capture check error: {exc}")
         return CheckResult(
             "Capture Device", "warn",
@@ -237,6 +280,28 @@ def check_capture_device(device_hint: Optional[str] = None) -> CheckResult:
             "confirm Chrome mic is set to this device for voice.google.com.",
         )
     except Exception as exc:
+        try:
+            from src.audio_setup import list_audio_endpoints
+            from src.voice_playback import session_needs_system_cable
+
+            hint_lower = hint.lower()
+            caps = [
+                e.name
+                for e in list_audio_endpoints("Capture")
+                if (e.state & 0xF) == 1 and hint_lower in e.name.lower()
+            ]
+            if session_needs_system_cable() and caps:
+                return CheckResult(
+                    "Capture Device",
+                    "warn",
+                    f"Registry has capture endpoint matching '{hint}' ({caps[0]}), but this "
+                    "RDP session cannot open it (waveIn=0). TTS→CABLE works via SYSTEM helper. "
+                    "Reconnect RDP with audiomode=1 so Chrome/STT see CABLE Output / Voicemeeter.",
+                )
+            if caps:
+                return CheckResult("Capture Device", "ok", f"Found capture endpoint: {caps[0]}")
+        except Exception:
+            pass
         return CheckResult("Capture Device", "warn", f"Capture device check error: {exc}")
 
 

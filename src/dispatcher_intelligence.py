@@ -381,19 +381,24 @@ Conversation state you must remember:
 
 Adaptive style:
 - Current prospect style: {style}.
-- Rushed / driving prospects: one short sentence, then one qualify question — keep selling now.
-- Engaged prospects: use two natural sentences, then ask one specific qualifying or close question.
-- Skeptical prospects: soften the tone, acknowledge first, and do not argue.
-- Use SPIN lightly: situation (equipment/lanes), problem (boards/paperwork), implication, then close.
-- Use natural phone language, varied sentence structure, and small fillers only when helpful.
-- If interrupted or corrected, recover with: "Sure, go ahead" or "My mistake, what were you saying?"
-- Do not repeat the same value pitch twice.
-- Acknowledge what the prospect just said before changing topics.
-- Do not stack questions, recite features, or force a qualification checklist.
-- Prefer contractions and plain spoken words. Avoid corporate phrases such as "leverage",
-  "synergy", "moving forward", and "I understand your pain points".
-- If the prospect gives a short answer, keep the next reply short. Do not fill silence with a monologue.
-- When interest is real, assume the close: ask for email / confirm start today.
+- Rushed / driving: one short sentence + at most one missing qualify — keep selling now.
+- Engaged: two natural sentences, then one specific qualify or close question.
+- Skeptical: soften, acknowledge first, never argue or talk over them.
+- Friendly / joking: match with one light human beat, then business — do not perform comedy.
+- Match their humor and pace; if they are blunt, be blunt; if they warm up, warm up.
+- Confidence: decisive phrasing. No "I was just wondering" or "sorry to bother you" loops.
+- Emotion: friendly hello, calm empathy on objections, upbeat energy when they lean in or say yes.
+- Use SPIN lightly only for unknowns: situation → problem → implication → close.
+- SKIP questions already answered in conversation state (truck, lanes, email, authority, who books).
+- Skip small-talk checklists ("how are you", "got a minute") once you are past the opener.
+- If they already gave email or a yes, close — do not re-qualify.
+- Natural phone language, varied rhythm, fillers only when helpful (Got it, Fair enough, Perfect).
+- If interrupted: "Sure, go ahead" or "My mistake — what were you saying?"
+- Never repeat the same value pitch. Acknowledge their last point before changing topics.
+- Never stack questions or recite features. Prefer contractions; ban corporate filler
+  ("leverage", "synergy", "moving forward", "I understand your pain points").
+- Short answer from them → short reply from you. No monologues into silence.
+- Real interest → assumptive close: email / start today.
 
 How long to stay on the call:
 - The call continues for as long as the other person stays on the line.
@@ -547,16 +552,25 @@ def build_instant_sales_reply(
             "what services do you", "what all services",
         )
     )
+    next_qualify = (
+        f"What lanes do you like out of {state.preferred_lanes}?"
+        if state.truck_type and state.preferred_lanes
+        else (
+            "What lanes or home base are you working right now?"
+            if state.truck_type
+            else "What equipment are you running?"
+        )
+    )
     if deep_services or (services_ask and any(p in lower for p in ("more", "detail", "everything", "all"))):
         return (
             "We work like your personal dispatch assistant — we find loads that fit your truck, "
             "negotiate rates, handle broker packets, tracking, and road support, and you approve every load. "
-            "What equipment are you running?"
+            f"{next_qualify}"
         )
     if services_ask:
         return (
-            "Our main services are load search, rate negotiation, broker paperwork, and tracking support — "
-            "we work as your personal dispatch assistant. Want me to go deeper on any of those?"
+            "Mainly load search, rate negotiation, broker paperwork, and tracking — "
+            "like a personal dispatch desk. Want me to go deeper on any of that?"
         )
 
     if any(
@@ -583,9 +597,15 @@ def build_instant_sales_reply(
             "purpose of the call",
         )
     ):
+        if state.truck_type:
+            return (
+                f"Dedicated dispatch for carriers like you on {state.truck_type} — "
+                "loads, rate negotiation, paperwork, you approve every load. "
+                "Best email for the packet?"
+            )
         return (
             "We provide dedicated dispatch for owner-operators — load search, rate negotiation, "
-            "and broker paperwork. What are you mainly running right now, Dry Van, Reefer, or Flatbed?"
+            "and broker paperwork. What are you mainly running — dry van, reefer, or flatbed?"
         )
 
     if any(p in lower for p in ("how did you get my number", "where did you get my number", "how'd you get")):
@@ -662,13 +682,23 @@ def build_instant_sales_reply(
 
 
 def classify_carrier_style(state: DispatcherConversationState, lower_text: str) -> str:
-    if any(phrase in lower_text for phrase in ("busy", "driving", "no time", "make it quick")):
+    if any(phrase in lower_text for phrase in ("busy", "driving", "no time", "make it quick", "hurry")):
         return "rushed"
-    if any(phrase in lower_text for phrase in ("who is this", "how did you get", "not interested", "too expensive")):
+    if any(
+        phrase in lower_text
+        for phrase in ("who is this", "how did you get", "not interested", "too expensive", "scam", "robocall")
+    ):
         return "skeptical"
+    if any(
+        phrase in lower_text
+        for phrase in ("haha", "lol", "funny", "you're kidding", "no way", "brother", "man you", "dude")
+    ):
+        return "friendly"
     if any(phrase in lower_text for phrase in ("new authority", "new mc", "just got my mc", "starting out")):
         return "new_mc"
-    if "?" in lower_text or any(phrase in lower_text for phrase in ("tell me", "how does", "what do you", "sounds good")):
+    if "?" in lower_text or any(
+        phrase in lower_text for phrase in ("tell me", "how does", "what do you", "sounds good", "interested")
+    ):
         return "engaged"
     return state.carrier_style if state.carrier_style != "unknown" else "neutral"
 

@@ -284,6 +284,28 @@ def line_plan(count: int | None = None) -> list[dict]:
 
 
 def parallel_profiles(count: int | None = None) -> list[dict]:
+    """Prefer multi-account registry routes; fall back to cloned tony_N Pulse lines."""
+    try:
+        from src.gv_accounts import load_accounts
+
+        accounts = [row for row in load_accounts() if row.get("enabled", True)]
+    except Exception:
+        accounts = []
+    if len(accounts) >= 2:
+        limit = len(accounts) if count is None else max(1, int(count))
+        rows = []
+        for row in accounts[:limit]:
+            entry = {
+                "profile_name": row["profile_name"],
+                "loopback_device": row.get("loopback_device") or "CABLE Input",
+                "capture_device": row.get("capture_device") or "CABLE Output",
+                "account_id": row.get("id") or "",
+                "account_email": row.get("email") or "",
+                "pulse_sink": "",
+                "pulse_source": "",
+            }
+            rows.append(entry)
+        return rows
     return [
         {
             "profile_name": row["profile_name"],

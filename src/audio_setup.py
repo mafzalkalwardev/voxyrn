@@ -309,7 +309,71 @@ def set_default_speaker_muted(muted: bool) -> bool:
             logger.warning("Speaker mute mismatch: wanted=%s got=%s", muted, now)
         return ok
     except Exception as exc:
-        logger.warning("set_default_speaker_muted(%s) failed: %s", muted, exc)
+        logger.warning("set_default_speaker_muted(%s) via pycaw failed: %s", muted, exc)
+        # Fall back to SoundVolumeView (common when COM endpoint lookup breaks).
+        svv_candidates = [
+            Path(r"C:\Program Files\VB\CABLE\SoundVolumeView\SoundVolumeView.exe"),
+            Path(r"C:\Program Files\NirSoft\SoundVolumeView\SoundVolumeView.exe"),
+            Path(__file__).resolve().parents[1] / "tools" / "audio" / "SoundVolumeView.exe",
+        ]
+        svv = next((p for p in svv_candidates if p.is_file()), None)
+        if svv is None:
+            return False
+        try:
+            action = "/Mute" if muted else "/Unmute"
+            subprocess.run(
+                [str(svv), action, "Speakers"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            logger.info("Speakers mute=%s via SoundVolumeView fallback", muted)
+            return True
+        except Exception as svv_exc:
+            logger.warning("SoundVolumeView mute fallback failed: %s", svv_exc)
+            return False
+
+
+def ensure_windows_microphone_privacy() -> bool:
+    """
+    Allow desktop apps (Chrome) to open the microphone via Windows privacy.
+
+    Chrome can show media_stream_mic=Allow and still fail getUserMedia with
+    NotAllowedError: Permission denied by system when this ConsentStore value
+    is Deny — Google Voice then shows "You can't make a call without a working
+    microphone."
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        import winreg
+
+        changed = False
+        for hive, path in (
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"),
+        ):
+            try:
+                key = winreg.CreateKeyEx(hive, path, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE)
+            except OSError as exc:
+                logger.debug("mic privacy key open failed (%s): %s", path, exc)
+                continue
+            try:
+                try:
+                    current, _ = winreg.QueryValueEx(key, "Value")
+                except FileNotFoundError:
+                    current = None
+                if str(current) != "Allow":
+                    winreg.SetValueEx(key, "Value", 0, winreg.REG_SZ, "Allow")
+                    changed = True
+            finally:
+                winreg.CloseKey(key)
+        if changed:
+            logger.info("Windows microphone privacy ConsentStore set to Allow")
+        return True
+    except Exception as exc:
+        logger.warning("Could not enable Windows microphone privacy: %s", exc)
         return False
 
 
@@ -402,6 +466,11 @@ def ensure_live_call_audio(
         )
 
     result = AudioSetupResult(ok=False)
+    if ensure_windows_microphone_privacy():
+        result.messages.append("Windows microphone privacy → Allow")
+    else:
+        result.messages.append("Windows microphone privacy could not be set")
+
     loopback, capture, mic, speaker = resolve_live_route(loopback_hint, capture_hint)
     result.loopback_hint = loopback
     result.capture_hint = capture

@@ -1,0 +1,1 @@
+@C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe C:\Users\Administrator\Desktop\voxyrn\tools\audio\list_routes_sys.py > C:\Users\Administrator\Desktop\voxyrn\logs\list_routes.txt 2>&1

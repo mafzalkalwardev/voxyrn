@@ -45,7 +45,15 @@ models/piper/*.onnx
 models/piper/*.onnx.json
 models/llm/
 models/stt/
+models/whisper/
 models/kokoro/
+
+# Vendor audio installers / Sysinternals blobs stay local.
+tools/audio/*.zip
+tools/audio/pstools/
+tools/audio/PSTools.zip
+tools/audio/VBCABLE*
+tools/audio/Voicemeeter*
 
 # INDUS Ops encrypted private references (never commit).
 private/

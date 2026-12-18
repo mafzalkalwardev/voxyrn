@@ -40,32 +40,30 @@ OFFER = (
 
 # Warm, sales-ready openings for live pickup (spoken aloud).
 OPENINGS = [
-    "Hi, this is Ashley with Indus Transports LLC — am I speaking with the owner or the dispatcher?",
-    "Hey, Ashley with Indus Transports. Quick one about keeping your truck loaded — you parked or rolling?",
-    "Hi, Ashley from Indus Transports LLC. We help owner-operators with dedicated dispatch — are you on your own authority right now?",
-    "Hello, Ashley with Indus Transports. Quick call about dispatch support for your truck — you got a minute?",
-    "Hi there, Ashley from Indus Transports LLC. Are you currently running your own authority?",
-    "Hey, this is Ashley with Indus Transports — how are you doing today?",
-    "Hi, Ashley calling from Indus Transports LLC about freight dispatch support. Did I catch you at a decent time?",
-    "Hello, this is Ashley with Indus Transports. We partner with carriers on dedicated dispatch — is the owner available?",
+    "Hi, this is Ashley with In-dus Transports — am I talking to the owner?",
+    "Hey, Ashley with In-dus Transports. Quick one — you the owner-operator on this truck?",
+    "Hi, Ashley from In-dus Transports. We help carriers stay loaded — got thirty seconds?",
+    "Hey, it's Ashley at In-dus Transports. Catch you at an okay time?",
+    "Hi there, Ashley with In-dus Transports. You running your own authority right now?",
+    "Hey, Ashley from In-dus Transports — I'll keep this short. You the decision maker on dispatch?",
+    "Hi, Ashley calling from In-dus Transports about dedicated dispatch. Owner around?",
+    "Hello, Ashley with In-dus Transports. Quick call for the owner-operator — that you?",
 ]
 
 # After permission / "what's this about?"
 PITCH_LINE = (
-    "We provide dedicated dispatch for owner-operators and small fleets — "
-    "we find and negotiate loads, handle the broker paperwork, and you approve "
-    "every load before we book it."
+    "We run dedicated dispatch for owner-operators — find and negotiate loads, "
+    "handle broker paperwork, and you approve every load before it books."
 )
 
-# First qualifying question after the pitch.
+# First qualifying question after the pitch — only if equipment unknown.
 QUALIFY_LINE = (
-    "What are you mainly running right now — Dry Van, Reefer, Flatbed, Hotshot, or Box Truck?"
+    "What are you mainly running — dry van, reefer, flatbed, hotshot, or box truck?"
 )
 
 # Assumptive close — start on THIS call.
 CLOSE_LINE = (
-    "Perfect — let's get you started today. What's the best email for the carrier packet "
-    "so we can begin working your lanes?"
+    "Perfect — let's get you started today. Best email for the carrier packet?"
 )
 
 VOICEMAIL_TEMPLATE = (
@@ -78,16 +76,54 @@ VOICEMAIL_TEMPLATE = (
 
 # Talk-track outline for client video demos (not spoken as one monologue).
 LIVE_CALL_FLOW = (
-    "1) Opening: name + Indus Transports LLC + owner/dispatcher or authority check.",
-    "2) Pitch: dedicated dispatch, load search, rate negotiation, paperwork, you approve every load.",
-    "3) SPIN qualify: equipment, authority, home/lanes, who books loads now, time spent on boards.",
-    "4) Services: MAIN first (load search, rate negotiation, paperwork, tracking — personal assistant). Deep only if asked.",
-    "5) Pricing (if asked): equipment % OR $1000/mo salary on contract paid 1st–5th. Never guarantee income.",
-    "6) Packet: we email agreement/salary contract; they return W-9, MC Authority Letter, COI (and NOA if factoring).",
-    "7) Close NOW: verbal yes + best email for packet + which plan. No later appointment.",
-    "8) Objections: already have dispatch → backup; busy → 60-second qualify; send-info → email now; DNC → confirm removal.",
-    "9) Voicemail only: short Indus drop with callback repeated twice.",
+    "1) Opening: name + Indus + owner check — confident, human, no survey vibe.",
+    "2) Pitch only if needed: dedicated dispatch, loads, paperwork, they approve every load.",
+    "3) Qualify ONLY unknowns: equipment → lanes/home → who books. Skip anything already answered.",
+    "4) Match their pace/humor; skip board-time quizzes and repeat authority checks.",
+    "5) Services: MAIN first. Deep only if asked.",
+    "6) Pricing (if asked): equipment % OR $1000/mo salary on contract paid 1st–5th. Never guarantee income.",
+    "7) Packet: email agreement/salary contract; they return W-9, MC Authority Letter, COI (NOA if factoring).",
+    "8) Close NOW when interest shows: verbal yes + email. No later appointment.",
+    "9) Objections: already have dispatch → backup; busy → 60s qualify; send-info → email now; DNC → remove.",
+    "10) Voicemail only: short Indus drop with callback repeated twice.",
 )
+
+
+def full_dispatch_pitch_segments() -> list[str]:
+    """
+    Full spoken dispatch pitch for live demos / proof calls.
+
+    Delivered as short segments so TTS stays natural and the prospect can
+    barge in between beats.
+    """
+    return [
+        OPENINGS[0],
+        (
+            f"{PITCH_LINE} "
+            "Think of us as your personal assistant for freight — load search, "
+            "rate negotiation, broker paperwork, tracking, and road support "
+            "across all forty-eight states."
+        ),
+        (
+            "We cover dry van, reefer, flatbed, step deck, hotshot, box truck, "
+            "sprinter van, power only, and car hauler. "
+            "Payment is either an equipment percent or a one-thousand-dollar "
+            "monthly salary on contract — paid between the first and the fifth. "
+            "We never guarantee earnings or miles."
+        ),
+        QUALIFY_LINE,
+        (
+            "When you're ready, we start on this call — verbal yes, then I send "
+            "the carrier packet to your best email: agreement, and you return "
+            "W nine, M C Authority Letter, and certificate of insurance."
+        ),
+        CLOSE_LINE,
+    ]
+
+
+def full_dispatch_pitch() -> str:
+    """Single-block full pitch (for voicemail-length drops or one-shot demos)."""
+    return " ".join(full_dispatch_pitch_segments())
 
 
 def voicemail_text(callback_number: str = CALLBACK_NUMBER) -> str:

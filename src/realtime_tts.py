@@ -510,7 +510,7 @@ def _project_path(path: str | Path) -> Path:
 
 _KOKORO = None
 _KOKORO_KEY = ""
-_KOKORO_LOCK = threading.Lock()
+_KOKORO_LOCK = threading.RLock()
 
 
 def _load_kokoro(model_path: str | Path, voices_path: str | Path):
@@ -829,31 +829,33 @@ def save_tts_wav(
     if not text.strip():
         raise ValueError("Cannot synthesize empty text")
     if engine.strip().lower() == "kokoro":
-        kokoro = _load_kokoro(
-            os.getenv("KOKORO_MODEL_PATH", "models/kokoro/kokoro-v1.0.onnx"),
-            os.getenv("KOKORO_VOICES_PATH", "models/kokoro/voices-v1.0.bin"),
-        )
-        try:
-            speed = float(os.getenv("KOKORO_SPEED", "0.88"))
-        except ValueError:
-            speed = 0.88
-        try:
-            sentence_pause = float(os.getenv("KOKORO_SENTENCE_PAUSE", "0.30"))
-        except ValueError:
-            sentence_pause = 0.30
-        try:
-            clause_pause = float(os.getenv("KOKORO_CLAUSE_PAUSE", "0.16"))
-        except ValueError:
-            clause_pause = 0.16
-        data, rate = _render_kokoro_phrase(
-            _prepare_piper_text(text),
-            kokoro,
-            os.getenv("KOKORO_VOICE", "af_heart"),
-            speed,
-            sentence_pause=sentence_pause,
-            clause_pause=clause_pause,
-        )
-        sf.write(str(output_path), data, rate)
+        # Kokoro ONNX + voices zip is not safe for concurrent create()/load.
+        with _KOKORO_LOCK:
+            kokoro = _load_kokoro(
+                os.getenv("KOKORO_MODEL_PATH", "models/kokoro/kokoro-v1.0.onnx"),
+                os.getenv("KOKORO_VOICES_PATH", "models/kokoro/voices-v1.0.bin"),
+            )
+            try:
+                speed = float(os.getenv("KOKORO_SPEED", "0.88"))
+            except ValueError:
+                speed = 0.88
+            try:
+                sentence_pause = float(os.getenv("KOKORO_SENTENCE_PAUSE", "0.30"))
+            except ValueError:
+                sentence_pause = 0.30
+            try:
+                clause_pause = float(os.getenv("KOKORO_CLAUSE_PAUSE", "0.16"))
+            except ValueError:
+                clause_pause = 0.16
+            data, rate = _render_kokoro_phrase(
+                _prepare_piper_text(text),
+                kokoro,
+                os.getenv("KOKORO_VOICE", "af_heart"),
+                speed,
+                sentence_pause=sentence_pause,
+                clause_pause=clause_pause,
+            )
+            sf.write(str(output_path), data, rate)
         logger.info("Kokoro WAV saved: %s (%d bytes)", output_path, output_path.stat().st_size)
         return output_path
     if engine.strip().lower() == "piper":

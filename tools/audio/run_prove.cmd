@@ -1,0 +1,1 @@
+@C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe C:\Users\Administrator\Desktop\voxyrn\tools\audio\prove_cable_loop.py > C:\Users\Administrator\Desktop\voxyrn\logs\prove_cable_loop.txt 2>&1

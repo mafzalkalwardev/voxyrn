@@ -11,7 +11,12 @@ import re
 
 # Longer phrases first so partial matches do not win.
 _PRONUNCIATION_PHRASES: tuple[tuple[str, str], ...] = (
+    # Brand: "Inn dus" keeps a clear /ɪn/ onset so engines don't say "Dust"/"Endust".
+    (r"\bIn[\-\s]?dus\b", "Inn dus"),
+    (r"\bINDUS\b", "Inn dus"),
+    (r"\bIndus\b", "Inn dus"),
     (r"\bMC\s*Authority\s*Letter\b", "M C Authority Letter"),
+
     (r"\bAuthority\s*Letter\b", "Authority Letter"),
     (r"\bCertificate\s+of\s+Insurance\b", "certificate of insurance"),
     (r"\bInsurance\s+Certificate\b", "insurance certificate"),
@@ -94,6 +99,25 @@ def expand_dispatch_terms(text: str) -> str:
     out = text
     for pattern, replacement in _PRONUNCIATION_PHRASES:
         out = re.sub(pattern, replacement, out, flags=re.IGNORECASE)
+    return out
+
+
+def normalize_stt_transcript(text: str) -> str:
+    """Repair common Whisper mishears for Indus brand / opener phrases."""
+    out = (text or "").strip()
+    if not out:
+        return out
+    replacements = (
+        (r"\bwithin\s+dust\b", "with Indus"),
+        (r"\bwith\s+in[\-\s]*dust\b", "with Indus"),
+        (r"\bin[\-\s]*dust\b", "Indus"),
+        (r"\bendust\b", "Indus"),
+        (r"\bindust\b", "Indus"),
+        (r"\binn\s*dus\b", "Indus"),
+        (r"\bin[\-\s]?dus\b", "Indus"),
+    )
+    for pattern, repl in replacements:
+        out = re.sub(pattern, repl, out, flags=re.IGNORECASE)
     return out
 
 
