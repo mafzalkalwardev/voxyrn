@@ -701,6 +701,8 @@ async def api_scripts():
 
 @app.post("/api/scripts")
 async def api_save_script(request: Request):
+    from src.brand_guard import brand_impersonation_warnings
+    from src.config import Config
     from src.script_engine import CallScript, save_script
 
     body = await request.json()
@@ -709,7 +711,12 @@ async def api_save_script(request: Request):
         save_script(script, use_on_calls=bool(body.get("use_on_calls")))
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
-    return {"ok": True, "script_id": script.script_id}
+    cfg = Config()
+    warnings = brand_impersonation_warnings(
+        json.dumps(script.to_dict(), ensure_ascii=False),
+        cfg.company_name,
+    )
+    return {"ok": True, "script_id": script.script_id, "warnings": warnings}
 
 
 @app.post("/api/scripts/test")

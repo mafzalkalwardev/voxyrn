@@ -10,7 +10,7 @@ if not exist "%SCRIPT%" (
   exit /b 1
 )
 
-echo Starting SPECTRUM CODEX setup...
+echo Starting Voxyrn setup...
 echo This installer requires Python 3.12 and will rebuild a broken copied .venv if needed.
 echo If winget is available, it can also install/check Chrome, VC++ runtime, and FFmpeg.
 echo.

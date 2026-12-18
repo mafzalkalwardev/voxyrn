@@ -13,30 +13,23 @@ load_dotenv(BASE_DIR / ".env")
 _DEFAULTS = {
     "contacts_file": str(DATA_DIR / "contacts.xlsx"),
     "profile_name": "sales_profile",
-    "callback_number": "+13172100495",
-    "agent_name": "Ashley",
-    "company_name": "Indus Transports LLC",
-    "company_website": "https://industransports.com",
+    "callback_number": "",
+    "agent_name": "Agent",
+    "company_name": "",
+    "company_website": "",
     "company_context": (
-        "Indus Transports LLC is a United States freight dispatch company that partners "
-        "with owner-operators and small fleets. We find and negotiate loads, handle broker "
-        "paperwork and rate confirmations, support tracking, and help keep trucks moving "
-        "across all 48 states. We work Dry Van, Reefer, Flatbed, Step Deck, Hotshot, "
-        "Box Truck, Sprinter Van, Power Only, and Car Hauler. On this live call Ashley "
-        "qualifies equipment and lanes, sells dedicated dispatch, and closes the carrier "
-        "to start today — verbal yes plus email for the packet. Never guarantee earnings, "
-        "miles, or freight volume. Never push the deal to a later callback."
+        "Describe your company, offer, and what the agent should accomplish on the call. "
+        "Never claim to represent a brand other than COMPANY_NAME."
     ),
     "screening_purpose_text": (
-        "dedicated freight dispatch and load support for owner-operators with Indus Transports"
+        "a scheduled business call about the configured company offer"
     ),
     "call_objective": (
-        "qualify equipment and lanes, prove they need dedicated dispatch, and close them "
-        "to start on this call — get a verbal yes and the best email for the carrier packet"
+        "qualify the contact, explain the configured offer honestly, and take the next "
+        "agreed step on this call when appropriate"
     ),
     "call_offer": (
-        "dedicated dispatch, high-paying load search, rate negotiation, broker paperwork, "
-        "tracking support, and 24/7 road support across 48 states — carrier approves every load"
+        "the product or service described in COMPANY_CONTEXT"
     ),
     "groq_model": "llama-3.3-70b-versatile",
     "rotation_minutes": 60,

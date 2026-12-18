@@ -175,15 +175,15 @@ def test_extract_lead_includes_post_call_summary_fields(tmp_path: Path) -> None:
     assert result["best_follow_up_strategy"].startswith("Lead with")
 
 
-def test_extract_lead_includes_spectrum_business_fields(tmp_path: Path) -> None:
+def test_extract_lead_includes_appointment_fields(tmp_path: Path) -> None:
     from src.leads import extract_lead_from_transcript
 
-    transcript = tmp_path / "spectrum_call.txt"
+    transcript = tmp_path / "appointment_call.txt"
     transcript.write_text(
         "\n".join([
-            "[12:00:00] Jason: Are you the person who handles internet and phone services?",
+            "[12:00:00] Agent: Are you the person who handles these decisions?",
             "[12:00:05] Prospect: Yes, we use AT&T and have outages. We need two phone lines.",
-            "[12:00:20] Prospect: Tuesday at 10 AM works for a technician visit.",
+            "[12:00:20] Prospect: Tuesday at 10 AM works for a follow-up visit.",
         ]),
         encoding="utf-8",
     )

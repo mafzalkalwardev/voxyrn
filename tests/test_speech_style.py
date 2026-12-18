@@ -23,10 +23,10 @@ def test_expands_common_truck_abbreviations():
 
 def test_humanize_softens_delivery_and_phones():
     spoken = humanize_for_speech(
-        "Ashley: Hi — please call +13172100495 about the W9 and MC number."
+        "Ashley: Hi — please call +15555550199 about the W9 and MC number."
     )
     assert spoken.startswith("Hi,")
     assert "W nine" in spoken
     assert "M C number" in spoken
-    assert "three one seven" in spoken
+    assert "five five five" in spoken
     assert "Ashley:" not in spoken

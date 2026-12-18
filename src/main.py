@@ -61,7 +61,7 @@ def _prepare_live_call_audio(
     )
     if not result.ok:
         logging.getLogger("GoogleVoiceAgent").warning(
-            "Auto audio setup incomplete — live call may not hear Ashley or the prospect. %s",
+            "Auto audio setup incomplete — live call may not hear the agent or the prospect. %s",
             "; ".join(result.messages) or "unknown error",
         )
     return result.capture_hint or safe_capture_hint(capture_device, loopback_device)
@@ -121,7 +121,12 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--diagnose-call-state", metavar="PHONE",
                    help="DOM diagnostic mode: dial PHONE, capture DOM snapshots every 1.5s "
                         "under logs/diagnostics/, hang up after 90s. "
-                        "Use only with the designated test number.")
+                        "Only SAFE_TEST_NUMBER is allowed unless --force is set.")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --diagnose-call-state to dial a number other than SAFE_TEST_NUMBER.",
+    )
     p.add_argument(
         "--no-resume",
         action="store_true",
@@ -1254,20 +1259,42 @@ def _run_call_state_diagnostic(args: argparse.Namespace, cfg: Config) -> None:
     """
     Dial PHONE, capture DOM snapshots every 1.5 s to logs/diagnostics/, hang up after 90 s.
     Shows what Google Voice DOM looks like in each phase so we can verify CONNECTED signals.
-    Only use with the designated safe test number (+17085681794).
+    Only dials SAFE_TEST_NUMBER unless --force is given.
 
     Usage:
-        python -m src.main --diagnose-call-state +17085681794
+        python -m src.main --diagnose-call-state +15555550100
     """
     import json
+    import os
+    import re
     import sys
 
     phone = args.diagnose_call_state.strip()
+    safe = os.getenv("SAFE_TEST_NUMBER", "").strip()
+    force = bool(getattr(args, "force", False))
+
+    def _digits(value: str) -> str:
+        digits = re.sub(r"\D", "", value or "")
+        if len(digits) == 11 and digits.startswith("1"):
+            digits = digits[1:]
+        return digits
+
+    if not force:
+        if not safe:
+            print("Refusing to dial: set SAFE_TEST_NUMBER or pass --force.")
+            return
+        if _digits(phone) != _digits(safe):
+            print(
+                f"Refusing to dial {phone}: only SAFE_TEST_NUMBER ({safe}) is allowed "
+                "unless --force is given."
+            )
+            return
+
     diag_dir = BASE_DIR / "logs" / "diagnostics"
     diag_dir.mkdir(parents=True, exist_ok=True)
 
     print("\n" + "=" * 60)
-    print("  CALL-STATE DIAGNOSTIC — INDUS TRANSPORTS LLC")
+    print("  CALL-STATE DIAGNOSTIC — Voxyrn")
     print("=" * 60)
     print(f"\n  Target: {phone}")
     print(f"  Snapshots → {diag_dir}")

@@ -38,13 +38,13 @@ _WARMUP_PHRASES = [
     "No problem at all.",
     "I understand.",
     "That makes sense.",
-    # Spectrum Business common live-call phrases
-    "Hi, this is Jason calling from Spectrum Business. How are you doing today? Are you the person who handles internet and phone services for the business?",
-    "Great. Who is your current internet or phone provider?",
-    "No problem. Who would be the right person to speak with about internet and phone services?",
+    # Common live-call phrases (generic — never name a third-party brand)
+    "Hi, this is the agent calling from our company. How are you doing today?",
+    "Great. Who usually handles this on your side?",
+    "No problem. Who would be the right person to speak with?",
     "No problem. What day and time is better for a quick callback?",
-    "Pricing depends on location and service needs. Who are you using now for internet or phone service?",
-    "That is okay. Many businesses review options before renewal; when does your current contract expire?",
+    "Pricing depends on scope. What are you using today?",
+    "That is okay. When would be a better time to continue?",
     # Common goodbye
     "Thanks for your time, take care!",
     "Have a great day!",

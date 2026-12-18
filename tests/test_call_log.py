@@ -13,14 +13,14 @@ def test_read_legacy_header_with_full_rows(tmp_path: Path) -> None:
     log = tmp_path / "call_logs.csv"
     log.write_text(
         "timestamp,phone,name,status,notes\n"
-        "2026-06-02 16:25:14,+17085681794,Farman Ali,ENDED,ENDED,"
+        "2026-06-02 16:25:14,+15555550123,Farman Ali,ENDED,ENDED,"
         "2026-06-02T16:24:14,2026-06-02T16:24:32,2026-06-02T16:24:41,"
         "2026-06-02T16:25:14,42.1,60.0,voicemail left\n",
         encoding="utf-8",
     )
     rows = read_call_logs(limit=5, path=log)
     assert len(rows) == 1
-    assert rows[0]["phone"] == "+17085681794"
+    assert rows[0]["phone"] == "+15555550123"
     assert rows[0]["connected_duration_s"] == "42.1"
     assert rows[0]["total_duration_s"] == "60.0"
     assert "voicemail" in rows[0]["notes"].lower()

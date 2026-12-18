@@ -1,5 +1,5 @@
 """
-Lead management for Spectrum Business outreach.
+Lead management for outbound campaign calls.
 
 Reads/writes logs/leads.csv and extracts structured data from call
 transcripts using Groq JSON extraction.
@@ -74,7 +74,7 @@ LEADS_HEADERS = [
 _INTERESTED_VALUES = {"Yes", "Maybe", "No", "DNC"}
 
 _EXTRACT_SYSTEM = (
-    "You extract lead information and a post-call summary from a Spectrum Business sales call transcript.\n"
+    "You extract lead information and a post-call summary from an outbound sales call transcript.\n"
     'Return ONLY a valid JSON object with these exact keys (use "" for unknown):\n'
     "  company_name, contact_name, mc_number, dot_number, email, decision_maker, current_provider,\n"
     "  internet_needs, internet_speed, outages_or_issues, phone_needs, phone_lines,\n"
@@ -93,10 +93,10 @@ _EXTRACT_SYSTEM = (
     '- urgency: use "high", "medium", "low", or ""\n'
     '- call_outcome: short phrase e.g. "Appointment requested - Tuesday 10 AM", "Callback requested", "Voicemail", "Not interested"\n'
     '- decision_maker: "Yes", "No", or role/title if stated\n'
-    "- current_provider: AT&T, Comcast Business, Verizon Business, Frontier, Cox, T-Mobile, or any provider named by the prospect.\n"
+    "- current_provider: any provider named by the prospect, else \"\".\n"
     "- appointment_window: combine appointment_day and appointment_time when both are known.\n"
-    "- services_discussed: comma-separated Spectrum Business services discussed, such as Internet, Voice, Mobile, Business Connect, TV, WiFi, Security.\n"
-    '- agreed_percentage: legacy freight field; use "" unless explicitly mentioned.\n'
+    "- services_discussed: comma-separated products or services discussed on the call.\n"
+    '- agreed_percentage: use "" unless explicitly mentioned.\n'
     '- dot_number: DOT/USDOT number if mentioned, else ""\n'
     "- Include objections, pain points, and follow-up strategy when stated or clearly inferable.\n"
     "- Do NOT invent data. Use \"\" for unknowns.\n"

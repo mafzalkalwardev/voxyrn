@@ -117,6 +117,7 @@ def _clean_spoken_text(text: str) -> str:
         "Tony (Dispatch Agent):", "Ashley (Dispatch Agent):",
         "Tony from Indus:", "Ashley from Indus:",
         "[Dispatch Agent]:", "[Response]:",
+        "the agent:", "The agent:",
     ):
         if text.lower().startswith(prefix.lower()):
             text = text[len(prefix):].strip()
@@ -136,11 +137,11 @@ class ConversationAgent:
         self,
         api_key: str,
         model: str = "llama-3.3-70b-versatile",
-        agent_name: str = "Ashley",
-        company_name: str = "Indus Transports LLC",
+        agent_name: str = "Agent",
+        company_name: str = "",
         company_context: str = "",
         company_website: str = "",
-        callback_number: str = "+13172100495",
+        callback_number: str = "",
         contact_name: str = "",
         contact_phone: str = "",
         rate_limit_per_minute: int | None = None,
@@ -160,7 +161,7 @@ class ConversationAgent:
         from src.indus_campaign import COMPANY_CONTEXT as _INDUS_CONTEXT
 
         self.company_context = company_context or _INDUS_CONTEXT
-        self.company_website = company_website or "https://industransports.com"
+        self.company_website = company_website or ""
         self.callback_number = callback_number
         self.contact_name = contact_name
         self.contact_phone = contact_phone
@@ -185,17 +186,24 @@ class ConversationAgent:
         # Varied openers to avoid sounding scripted on repeated calls
         from src.opening_pool import random_curated
 
+        company = (self.company_name or "our company").strip()
         prompt = (
-            f"Write ONE warm outbound freight-dispatch sales greeting. "
-            f"You are {self.agent_name}, a sales agent at {self.company_name}. "
-            "Name yourself and the company, then ask if you reached the owner/dispatcher "
+            f"Write ONE warm outbound business greeting. "
+            f"You are {self.agent_name}, calling on behalf of {company}. "
+            "Name yourself and the company, then ask if you reached the right person "
             "or if now is an okay time. Sound confident and human, not robotic. "
-            "Do not pitch loads or pricing yet. Under 22 words. "
-            "Return ONLY the greeting text, no quotes, no labels."
+            "Do not pitch pricing yet. Under 22 words. "
+            "Return ONLY the greeting text, no quotes, no labels. "
+            "Never claim to represent any brand other than the configured company."
         )
         line = self._raw_complete(prompt, max_tokens=55)
-        if not line or len(line) < 5 or self.company_name.split()[0].lower() not in line.lower():
-            line = random_curated(self.agent_name, self.company_name)
+        company_token = company.split()[0].lower() if company.split() else ""
+        if (
+            not line
+            or len(line) < 5
+            or (company_token and company_token not in {"our", "the"} and company_token not in line.lower())
+        ):
+            line = random_curated(self.agent_name, company)
         return line
 
     def respond_to(self, prospect_text: str) -> str:
