@@ -130,8 +130,33 @@ def max_agents() -> int:
     return configured_line_count()
 
 
+def armed_chrome_lines() -> int:
+    """How many Chrome profiles are saved for this install."""
+    try:
+        from src.gv_accounts import windows_chrome_lines
+
+        windows = windows_chrome_lines()
+        if windows:
+            return len(windows)
+    except Exception:
+        pass
+    raw = os.getenv("VOXYRN_LINES", "").strip()
+    if not raw:
+        path = runtime_base() / "data" / "lines.json"
+        if path.is_file():
+            try:
+                raw = str(json.loads(path.read_text(encoding="utf-8")).get("lines") or "")
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                raw = ""
+    try:
+        count = int(raw or "1")
+    except ValueError:
+        count = 1
+    return max(1, min(8, count))
+
+
 def configured_line_count() -> int:
-    """How many Chrome profiles the admin armed. Hard ceiling is 7.
+    """How many Chrome profiles the admin armed. Hard ceiling is 8.
 
     When GV_ALLOW_MULTI_LINE is unset/false, concurrency is forced to 1.
     """
@@ -151,7 +176,7 @@ def configured_line_count() -> int:
         count = int(raw)
     except ValueError:
         count = 1
-    count = max(1, min(7, count))
+    count = max(1, min(8, count))
     if gv_allow_multi_line() and count > 1:
         warn_multi_line_if_enabled()
     return effective_gv_concurrency(count)
@@ -181,7 +206,7 @@ def capacity_report() -> str:
         f"reserving {reserved_cores():.0f} core and {reserved_ram_gb():.0f} GB "
         f"(MailForge/MongoDB and Ollama). "
         f"One Google Voice account places 1 live call per Chrome profile. "
-        f"Configured lines: {configured_line_count()}. "
+        f"Configured lines: {armed_chrome_lines()}. "
         f"Measured sustainable lines on this host: {sustainable_lines()}. "
         f"A second Google Voice account is not admitted. "
         f"One Chromium session is about {per_agent_mb()} MB "
@@ -217,11 +242,11 @@ def component_budget() -> dict:
         "ram_agents": ram_agent_limit(),
         "cpu_agents": cpu_agent_limit(),
         "max_agents": max_agents(),
-        "configured_lines": configured_line_count(),
+        "configured_lines": armed_chrome_lines(),
         "sustainable_lines": sustainable_lines(),
         "line_warning": (
-            f"{configured_line_count()} lines exceeds measured capacity of {sustainable_lines()}"
-            if configured_line_count() > sustainable_lines()
+            f"{armed_chrome_lines()} lines exceeds measured capacity of {sustainable_lines()}"
+            if armed_chrome_lines() > sustainable_lines()
             else ""
         ),
         "bottleneck": bottleneck(),

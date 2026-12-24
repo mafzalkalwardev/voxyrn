@@ -21,7 +21,9 @@ Usage:
 from __future__ import annotations
 
 import io
+import json
 import logging
+from functools import lru_cache
 import os
 import tempfile
 import threading
@@ -62,9 +64,11 @@ class RealtimeTTS:
         allow_sapi_fallback: bool = False,
         audio_observer: Optional[Callable[[np.ndarray, int], None]] = None,
         pulse_sink: str | None = None,
+        audio_output=None,
     ):
         self.device_index = device_index
         self.pulse_sink = pulse_sink or ""
+        self._audio_output = audio_output
         self.voice = voice
         self._piper_phrase_cache: _PiperPhraseCache | None = None
         requested_engine = (engine or os.getenv("TTS_ENGINE", "edge")).strip().lower()
@@ -83,6 +87,7 @@ class RealtimeTTS:
                 )
         elif requested_engine == "kokoro":
             self._engine = "kokoro"
+            self._cache_kokoro = use_cache
             self._piper_voice = None
             self._piper_length_scale = 1.07
             self._piper_noise_scale = 0.5
@@ -121,6 +126,8 @@ class RealtimeTTS:
         self._allow_sapi_fallback = allow_sapi_fallback
         self._lock = threading.Lock()
         self._speaking = threading.Event()
+        self._playing = threading.Event()
+        self._cancel_playback = threading.Event()
         self._audio_observer = audio_observer
 
         # TTS cache — pre-warms common phrases so first-word latency is minimal
@@ -138,11 +145,14 @@ class RealtimeTTS:
             voice,
             "enabled" if self._cache else "disabled",
             self._allow_sapi_fallback,
-            describe_audio_device(device_index),
+            "Chrome virtual microphone" if audio_output is not None else describe_audio_device(device_index),
         )
 
     def prewarm_line(self, text: str) -> None:
         """Pre-synthesize an exact phrase (e.g. opening) so it matches live reply voice."""
+        if self._engine == "kokoro" and self._cache_kokoro and text.strip():
+            self._kokoro_audio(_prepare_piper_text(text))
+            return
         if self._piper_phrase_cache is not None and text.strip():
             self._piper_phrase_cache.ensure(text)
             return
@@ -161,6 +171,7 @@ class RealtimeTTS:
         if interrupt:
             self.stop()
         with self._lock:
+            self._cancel_playback.clear()
             self._speaking.set()
             try:
                 self._play(text)
@@ -177,21 +188,14 @@ class RealtimeTTS:
 
     def stop(self) -> None:
         """Stop any in-progress playback immediately."""
-        try:
-            from src.linux_audio import stop_pulse_playback
-
-            stop_pulse_playback()
-        except Exception:
-            pass
-        try:
-            import sounddevice as sd
-            sd.stop()
-        except Exception:
-            pass
-        self._speaking.clear()
+        self._cancel_playback.set()
 
     def is_speaking(self) -> bool:
-        return self._speaking.is_set()
+        return self._speaking.is_set() and not self._cancel_playback.is_set()
+
+    def is_playing(self) -> bool:
+        """True while audio is going to the output, including SAPI fallback."""
+        return self._playing.is_set() and not self._cancel_playback.is_set()
 
     def play_filler(self) -> None:
         """Play a short acknowledgement without interrupting current speech."""
@@ -230,7 +234,22 @@ class RealtimeTTS:
             self.speak(part, interrupt=(interrupt and i == 0))
 
     def _emit(self, data, rate: int) -> None:
-        _play_numpy_to_device(data, rate, self.device_index, pulse_sink=self.pulse_sink or None)
+        if self._cancel_playback.is_set():
+            return
+        self._playing.set()
+        try:
+            if self._audio_output is not None:
+                self._audio_output(data, rate, self._cancel_playback)
+            else:
+                _play_numpy_to_device(
+                    data, rate, self.device_index, pulse_sink=self.pulse_sink or None,
+                    stop_event=self._cancel_playback,
+                )
+        finally:
+            self._playing.clear()
+
+    def _play_sapi(self, text: str) -> None:
+        _pyttsx3_to_device(text, self._notify_audio_observer, self._emit, self._cancel_playback)
 
     def set_audio_observer(self, callback: Optional[Callable[[np.ndarray, int], None]]) -> None:
         """Receive synthesized Tony audio when playback starts."""
@@ -240,6 +259,16 @@ class RealtimeTTS:
     # Internal
     # ------------------------------------------------------------------ #
 
+    def _kokoro_audio(self, text: str) -> tuple[np.ndarray, int]:
+        args = (text, self._kokoro, self._kokoro_voice_name, self._kokoro_speed)
+        pauses = {
+            "sentence_pause": getattr(self, "_kokoro_sentence_pause", 0.30),
+            "clause_pause": getattr(self, "_kokoro_clause_pause", 0.16),
+        }
+        render = _cached_kokoro_phrase if self._cache_kokoro else _render_kokoro_phrase
+        with _KOKORO_LOCK:
+            return render(*args, **pauses)
+
     def _play(self, text: str) -> None:
         if self._engine == "kokoro":
             prepared = _prepare_piper_text(text)
@@ -247,14 +276,7 @@ class RealtimeTTS:
                 logger.info("RealtimeTTS: empty text skipped")
                 return
             logger.info("RealtimeTTS: generating speech with Kokoro (%d chars)", len(prepared))
-            data, rate = _render_kokoro_phrase(
-                prepared,
-                self._kokoro,
-                self._kokoro_voice_name,
-                self._kokoro_speed,
-                sentence_pause=getattr(self, "_kokoro_sentence_pause", 0.30),
-                clause_pause=getattr(self, "_kokoro_clause_pause", 0.16),
-            )
+            data, rate = self._kokoro_audio(prepared)
             self._notify_audio_observer(data, rate)
             self._emit(data, rate)
             return
@@ -329,7 +351,7 @@ class RealtimeTTS:
                     "RealtimeTTS: edge-tts failed after retries (%s); using pyttsx3 fallback",
                     last_exc,
                 )
-                _pyttsx3_to_device(text, self.device_index, self._audio_observer)
+                self._play_sapi(text)
                 return
             logger.error(
                 "RealtimeTTS: edge-tts failed and SAPI fallback is disabled — skipping playback: %s",
@@ -338,13 +360,13 @@ class RealtimeTTS:
             return
         if self._allow_sapi_fallback:
             logger.info("RealtimeTTS: generating fallback TTS WAV with pyttsx3 (%d chars)", len(text))
-            _pyttsx3_to_device(text, self.device_index, self._audio_observer)
+            self._play_sapi(text)
         else:
             logger.error("RealtimeTTS: edge-tts unavailable and SAPI fallback is disabled")
 
     def _notify_audio_observer(self, data: np.ndarray, samplerate: int) -> None:
         callback = self._audio_observer
-        if not callable(callback):
+        if not callable(callback) or self._cancel_playback.is_set():
             return
         audio = np.asarray(data, dtype=np.float32).copy()
 
@@ -447,6 +469,8 @@ def _load_piper_voice(model_path: str | Path | None):
     """Load one Piper voice model and reuse it for later TTS instances."""
     try:
         from piper import PiperVoice
+        from piper.config import PiperConfig
+        import onnxruntime as ort
     except ImportError as exc:
         raise RuntimeError(
             "Piper TTS is selected but piper-tts is not installed. "
@@ -470,7 +494,14 @@ def _load_piper_voice(model_path: str | Path | None):
         if cached is not None:
             return cached
         try:
-            voice = PiperVoice.load(path, config_path=config_path)
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            options.inter_op_num_threads = 1
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            with config_path.open(encoding="utf-8") as config_file:
+                config = PiperConfig.from_dict(json.load(config_file))
+            session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+            voice = PiperVoice(session=session, config=config)
         except Exception as exc:
             raise RuntimeError(f"Could not load Piper voice model '{path}': {exc}") from exc
         _PIPER_VOICES[cache_key] = voice
@@ -555,6 +586,15 @@ def _render_kokoro_phrase(
     )
 
 
+@lru_cache(maxsize=24)
+def _cached_kokoro_phrase(
+    text: str, kokoro, voice_name: str, speed: float, *, sentence_pause: float, clause_pause: float,
+) -> tuple[np.ndarray, int]:
+    return _render_kokoro_phrase(
+        text, kokoro, voice_name, speed, sentence_pause=sentence_pause, clause_pause=clause_pause,
+    )
+
+
 def _kokoro_synthesize(
     text: str,
     kokoro,
@@ -633,30 +673,33 @@ def _piper_synthesize(
     from piper.config import SynthesisConfig
     import inspect
 
-    with _PIPER_SYNTH_LOCK:
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-            wav_path = Path(tf.name)
-        try:
-            with wave.open(str(wav_path), "wb") as wav_file:
-                if "syn_config" in inspect.signature(voice.synthesize_wav).parameters:
-                    voice.synthesize_wav(
-                        text,
-                        wav_file,
-                        syn_config=SynthesisConfig(
-                            length_scale=length_scale,
-                            noise_scale=noise_scale,
-                            noise_w_scale=noise_w_scale,
-                            normalize_audio=False,
-                            volume=0.9,
-                        ),
-                    )
-                else:
-                    voice.synthesize_wav(text, wav_file)
-            import soundfile as sf
+    config = SynthesisConfig(
+        length_scale=length_scale,
+        noise_scale=noise_scale,
+        noise_w_scale=noise_w_scale,
+        normalize_audio=False,
+        volume=0.9,
+    )
+    synthesize = getattr(voice, "synthesize", None)
+    if callable(synthesize) and "include_alignments" in inspect.signature(synthesize).parameters:
+        # Piper protects its phonemizer internally. The ONNX call can run alongside other lines.
+        chunks = list(synthesize(text, syn_config=config))
+        if not chunks:
+            raise RuntimeError("Piper produced no audio")
+        rate = int(chunks[0].sample_rate)
+        audio = np.concatenate([chunk.audio_float_array for chunk in chunks])
+        return _soften_piper_audio(audio, rate), rate
 
-            data, rate = sf.read(str(wav_path), dtype="float32")
-        finally:
-            wav_path.unlink(missing_ok=True)
+    with _PIPER_SYNTH_LOCK, io.BytesIO() as wav_bytes:
+        with wave.open(wav_bytes, "wb") as wav_file:
+            if "syn_config" in inspect.signature(voice.synthesize_wav).parameters:
+                voice.synthesize_wav(text, wav_file, syn_config=config)
+            else:
+                voice.synthesize_wav(text, wav_file)
+        import soundfile as sf
+
+        wav_bytes.seek(0)
+        data, rate = sf.read(wav_bytes, dtype="float32")
 
     audio = np.asarray(data, dtype=np.float32)
     if audio.ndim > 1:
@@ -756,30 +799,24 @@ def _decode_mp3(mp3_bytes: bytes) -> tuple[np.ndarray, int]:
 
 def _pyttsx3_to_device(
     text: str,
-    device_index: int,
-    audio_observer: Optional[Callable[[np.ndarray, int], None]] = None,
+    audio_observer: Callable[[np.ndarray, int], None],
+    emit: Callable[[np.ndarray, int], None],
+    stop_event: threading.Event,
 ) -> None:
     """Synthesise via pyttsx3 to a temp WAV, then play to target device."""
     from src.tts import save_text_to_speech
-    from src.voice_playback import play_wav_to_device
+    import soundfile as sf
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         tmp = Path(tf.name)
     try:
         save_text_to_speech(text, tmp)
+        if stop_event.is_set():
+            return
         logger.info("RealtimeTTS: TTS file generated for playback: %s", tmp)
-        if callable(audio_observer):
-            try:
-                import soundfile as sf
-                data, rate = sf.read(str(tmp), dtype="float32")
-                threading.Thread(
-                    target=lambda: audio_observer(np.asarray(data, dtype=np.float32), int(rate)),
-                    daemon=True,
-                    name="TTSRecordingObserver",
-                ).start()
-            except Exception as exc:
-                logger.debug("RealtimeTTS fallback audio observer failed: %s", exc)
-        play_wav_to_device(tmp, device_index, block=True)
+        data, rate = sf.read(str(tmp), dtype="float32")
+        audio_observer(data, rate)
+        emit(data, rate)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -793,6 +830,7 @@ def _play_numpy_to_device(
     samplerate: int,
     device_index: int,
     pulse_sink: str | None = None,
+    stop_event: threading.Event | None = None,
 ) -> None:
     from src.voice_playback import _stream_audio_to_device
 
@@ -802,6 +840,7 @@ def _play_numpy_to_device(
         device_index,
         block=True,
         pulse_sink=pulse_sink,
+        stop_event=stop_event,
     )
 
 

@@ -70,8 +70,8 @@
 
 <div class="panel" id="fleetPanel">
   <div class="panel-header">
-    <h3 class="panel-title">Main line</h3>
-    <span class="link-muted">1 live call · {{ capacity.bottleneck }} headroom</span>
+    <h3 class="panel-title">Chrome lines</h3>
+    <span class="link-muted">{{ capacity.configured_lines }} saved · 1 live call at a time · {{ capacity.bottleneck }} headroom</span>
   </div>
   <p class="page-sub">{{ capacity_report }}</p>
   <div class="card-grid">
@@ -109,14 +109,14 @@
         {% for slot in fleet.slots %}
         <tr>
           <td>{{ slot.index }}</td>
-          <td>{{ slot.email or slot.profile_name }}</td>
+          <td>{{ slot.profile_name }}{% if slot.email %} · {{ slot.email }}{% endif %}</td>
           <td>{{ slot.state }}</td>
           <td>{{ slot.active_calls }}</td>
           <td>{{ slot.restarts }}</td>
           <td>{{ slot.loopback_device }}</td>
         </tr>
         {% else %}
-        <tr><td colspan="6">Main line is not connected yet. Save it under Settings. This install places one live call.</td></tr>
+        <tr><td colspan="6">No Chrome lines are loaded yet. Save them under Settings.</td></tr>
         {% endfor %}
       </tbody>
     </table>

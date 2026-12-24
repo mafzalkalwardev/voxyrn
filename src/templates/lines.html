@@ -6,7 +6,7 @@
 <div class="page-header">
   <div class="page-header-left">
     <h2 class="page-title">Chrome lines</h2>
-    <p class="page-sub">One Google Voice account. Each line is its own Chrome profile, display window, and audio pair, and places one live call. Measured capacity on this host is {{ sustainable }}. You can arm up to 7.</p>
+    <p class="page-sub">{% if windows_lines %}Each Chrome profile is one Google Voice line on this Windows host. Shared VB-CABLE audio places one live call at a time.{% else %}One Google Voice account. Each line is its own Chrome profile, display window, and audio pair, and places one live call. Measured capacity on this host is {{ sustainable }}. You can arm up to 8.{% endif %}</p>
   </div>
 </div>
 {% if warning %}<p class="error" role="alert">{{ warning }}</p>{% endif %}
@@ -14,7 +14,7 @@
   <form id="lineForm" class="form-grid">
     <div class="form-group">
       <label for="lineCount">Lines</label>
-      <input id="lineCount" type="number" min="1" max="7" value="{{ count }}" />
+      <input id="lineCount" type="number" min="1" max="8" value="{{ count }}" {% if windows_lines %}readonly{% endif %} />
     </div>
     <div class="form-group">
       <label>&nbsp;</label>
@@ -39,16 +39,18 @@
         <td>{{ line.vnc_port }} / {{ line.novnc_port }}</td>
         <td>{{ line.gv_account }}</td>
         <td>
-          {% if line.index > 1 %}
+          {% if not windows_lines and line.index > 1 %}
           <button class="btn" type="button" onclick="cloneLine({{ line.index }})">Clone from tony</button>
           {% endif %}
+          {% if not windows_lines %}
           <button class="btn" type="button" onclick="openSignin({{ line.index }})">Open sign-in</button>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
-  <p class="field-hint">Line 1 is ready when chrome_profiles/tony contains .gv_session_ok. Startup clones tony into tony_2 and the later profiles. Clone from tony again only while that Chrome is closed. Open sign-in puts the profile on display :98. The laneora display is not used. These VNC ports stay off 5901 and 6080. voxyrn-audio reads VOXYRN_LINES from .env and creates the numbered sinks.</p>
+  <p class="field-hint">{% if windows_lines %}These lines come from the saved Chrome profiles gv_1 through gv_8. Session is ready when chrome_profiles/&lt;profile&gt; contains .gv_session_ok. Use Settings to edit a line or Connect / Verify.{% else %}Line 1 is ready when chrome_profiles/tony contains .gv_session_ok. Startup clones tony into tony_2 and the later profiles. Clone from tony again only while that Chrome is closed. Open sign-in puts the profile on display :98. The laneora display is not used. These VNC ports stay off 5901 and 6080. voxyrn-audio reads VOXYRN_LINES from .env and creates the numbered sinks.{% endif %}</p>
 </div>
 {% endblock %}
 {% block scripts %}

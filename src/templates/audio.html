@@ -196,8 +196,8 @@ async function refreshListenIn() {
     const status = document.getElementById('listenInStatus');
     if (status) {
       status.textContent = data.enabled
-        ? 'Speakers unmuted — you will hear live calls'
-        : 'Speakers muted — silent dialing (recordings still capture both sides)';
+        ? 'Speakers unmuted'
+        : 'Speakers muted';
     }
   } catch (e) {
     const status = document.getElementById('listenInStatus');

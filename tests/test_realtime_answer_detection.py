@@ -303,11 +303,11 @@ def test_response_loop_skips_stt_while_tts_speaking():
 
 
 # ---------------------------------------------------------------------------
-# 7. VAD reset is called after opening TTS
+# 7. Audio capture owns VAD state during the playback transition
 # ---------------------------------------------------------------------------
 
-def test_vad_reset_called_after_opening_tts():
-    """After Tony speaks the opening line, VAD must be reset to clear stale buffers."""
+def test_opening_completion_does_not_discard_caller_audio():
+    """The playback thread must leave caller speech and its VAD state intact."""
     with patch("src.conversation_loop.AudioCapture") as MockCapture, \
          patch("src.conversation_loop.HotkeyListener"), \
          patch("src.conversation_loop.EnergyVAD") as MockVAD:
@@ -360,4 +360,5 @@ def test_vad_reset_called_after_opening_tts():
         loop.run(auto_opening=True)
 
         mock_tts.speak.assert_called_with("Hi, Tony here.")
-        mock_vad_inst.reset.assert_called()
+        mock_vad_inst.reset.assert_not_called()
+        mock_capture_inst.clear.assert_not_called()

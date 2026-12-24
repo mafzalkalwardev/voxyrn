@@ -40,13 +40,39 @@
           <input type="text" id="rContacts" value="{{ cfg.contacts_file or 'data/contacts.xlsx' }}" />
         </div>
         <div class="form-group">
-          <label>Chrome Profile</label>
+          <label for="rProfile">Google Voice Profile (single run)</label>
+          {% if chrome_lines %}
+          <select id="rProfile">
+            {% for line in chrome_lines %}
+            <option value="{{ line.profile_name }}" {% if (cfg.profile_name or 'gv_1') == line.profile_name %}selected{% endif %}>{{ line.name or line.profile_name }} · {{ line.profile_name }}</option>
+            {% endfor %}
+          </select>
+          {% else %}
           <input type="text" id="rProfile" value="{{ cfg.profile_name or 'sales_profile' }}" />
+          {% endif %}
         </div>
         <div class="form-group">
-          <label>Max Calls (limit)</label>
+          <label for="rLimit">Contact Limit</label>
           <input type="number" id="rLimit" value="10" min="1" max="500" />
         </div>
+        {% if chrome_lines and local_agent_test_available %}
+        <div class="form-group form-group--wide" id="localAgentSelection">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem">
+            <label id="localProfileLabel">Profiles for Local Batch</label>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnLocalSelect" onclick="toggleLocalProfiles()">Clear selection</button>
+          </div>
+          <div class="form-grid" role="group" aria-labelledby="localProfileLabel" aria-describedby="localTestHint">
+            {% for line in chrome_lines[:8] %}
+            <label class="check-row">
+              <input type="checkbox" name="localAgentProfile" value="{{ line.profile_name }}" checked onchange="updateLocalSelection()" />
+              {{ line.name or line.profile_name }} · {{ line.profile_name }}
+            </label>
+            {% endfor %}
+          </div>
+          <div class="field-hint" id="localTestHint">The contact limit is shared across the selected profiles. Local calls use simulated callers.</div>
+          <div class="field-hint" id="localProfileCount" aria-live="polite"></div>
+        </div>
+        {% endif %}
         <div class="form-group">
           <label>Callback Number</label>
           <input type="text" id="rCallback" value="{{ cfg.callback_number or '' }}" placeholder="+15551234567" />
@@ -77,8 +103,11 @@
 
     <!-- Buttons -->
     <div class="run-buttons">
+      {% if chrome_lines and local_agent_test_available %}
+      <button type="button" class="btn btn-primary run-btn" id="btnLocalTest" onclick="startLocalTest()">Start Local Batch (no dial)</button>
+      {% endif %}
       <button class="btn btn-success run-btn" id="btnStart" onclick="confirmAndStart()">
-        ▶ Start Live Run
+        ▶ Start Single-Profile Live Run
       </button>
       <button class="btn btn-amber run-btn" id="btnDryRun" onclick="startDryRun()">
         ⚙ Dry Run (no dial)
@@ -86,9 +115,26 @@
       <button class="btn btn-danger run-btn" id="btnStop" onclick="stopRun()" disabled>
         ■ Stop Run
       </button>
+      <div id="runStartError" class="field-hint" role="alert" hidden></div>
     </div>
   </div>
 </div>
+
+{% if chrome_lines and local_agent_test_available %}
+<div class="panel">
+  <div class="panel-header">
+    <h3 class="panel-title">Local Batch History</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="loadLocalHistory()">Refresh</button>
+  </div>
+  <div class="panel-body">
+    <div class="form-group">
+      <label for="localHistoryRun">Run</label>
+      <select id="localHistoryRun" onchange="loadLocalBatch(this.value)"></select>
+    </div>
+    <div id="localHistoryDetail" class="field-hint" aria-live="polite"></div>
+  </div>
+</div>
+{% endif %}
 
 <!-- Single test call -->
 <div class="panel">
@@ -214,6 +260,8 @@
 <script>
 let sseSource = null;
 let logIndex = 0;
+let localStarting = false;
+let localRunId = '';
 
 function buildParams(dryRun) {
   return {
@@ -260,6 +308,126 @@ async function startDryRun() {
   await startRun(true);
 }
 
+function updateLocalSelection() {
+  const checkboxes = [...document.querySelectorAll('input[name="localAgentProfile"]')];
+  if (!checkboxes.length) return;
+  const selected = checkboxes.filter(box => box.checked).length;
+  document.getElementById('localProfileCount').textContent = `${selected} selected`;
+  document.getElementById('btnLocalSelect').textContent = selected === checkboxes.length ? 'Clear selection' : 'Select all';
+  document.getElementById('btnLocalTest').disabled = localStarting || selected === 0 || document.getElementById('btnStart').disabled;
+}
+
+function toggleLocalProfiles() {
+  const checkboxes = [...document.querySelectorAll('input[name="localAgentProfile"]')];
+  const select = !checkboxes.every(box => box.checked);
+  checkboxes.forEach(box => { box.checked = select; });
+  updateLocalSelection();
+}
+
+function showStartError(message = '') {
+  const inline = document.getElementById('runStartError');
+  inline.textContent = message;
+  inline.hidden = !message;
+  if (message) appendLog('[ERROR] ' + message);
+}
+
+async function startLocalTest() {
+  const profiles = [...document.querySelectorAll('input[name="localAgentProfile"]:checked')].map(box => box.value);
+  if (!profiles.length || localStarting) return;
+  showStartError();
+  localStarting = true;
+  updateLocalSelection();
+  try {
+    const r = await fetch('/api/run/local-agent-test', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        profiles,
+        contacts_file: document.getElementById('rContacts').value.trim(),
+        limit: Number(document.getElementById('rLimit').value),
+      }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) {
+      showStartError(data.detail || data.error || 'Local batch could not start');
+      return;
+    }
+    clearLog();
+    appendLog('[INFO] Local assignment ' + Object.entries(data.counts).map(([name, count]) => `${name} (${count})`).join(', '));
+    localRunId = data.run_id;
+    setRunningUI(true);
+    startSSE();
+    loadLocalHistory(localRunId);
+  } catch (err) {
+    showStartError('Local batch could not start. ' + err.message);
+  } finally {
+    localStarting = false;
+    updateLocalSelection();
+  }
+}
+
+async function loadLocalHistory(preferredId = '') {
+  const select = document.getElementById('localHistoryRun');
+  if (!select) return;
+  const details = document.getElementById('localHistoryDetail');
+  try {
+    const r = await fetch('/api/run/local-agent-history');
+    if (!r.ok) throw new Error('Could not load local batch history.');
+    const {runs} = await r.json();
+    const desired = preferredId || select.value;
+    select.replaceChildren(...runs.map(run => new Option(
+      `${new Date(run.created_at).toLocaleString()} · ${run.file} · ${run.status}`, run.id
+    )));
+    if (!runs.length) {
+      details.textContent = 'No local workbook batches yet.';
+      return;
+    }
+    if (runs.some(run => run.id === desired)) select.value = desired;
+    await loadLocalBatch(select.value);
+  } catch (err) {
+    details.textContent = err.message;
+  }
+}
+
+async function loadLocalBatch(runId) {
+  if (!runId) return;
+  const details = document.getElementById('localHistoryDetail');
+  const historyUrl = '/api/run/local-agent-history/' + encodeURIComponent(runId);
+  try {
+    const r = await fetch(historyUrl);
+    if (!r.ok) throw new Error('Could not load local batch results.');
+    const batch = await r.json();
+    const groups = [];
+    for (const [profile, contacts] of Object.entries(batch.assignments)) {
+      const group = document.createElement('details');
+      const heading = document.createElement('summary');
+      const verified = contacts.filter(contact => contact.status === 'verified').length;
+      heading.textContent = `${profile} · ${contacts.length} assigned · ${verified} verified`;
+      group.append(heading);
+      const list = document.createElement('ul');
+      for (const contact of contacts) {
+        const row = document.createElement('li');
+        const latency = contact.reply_seconds == null ? '' : ` · ${contact.reply_seconds.toFixed(2)} s`;
+        row.textContent = `Contact ${contact.index} · ending ${contact.last4} · ${contact.status}${latency}`;
+        for (const track of contact.recordings) {
+          const link = document.createElement('a');
+          link.href = `${historyUrl}/${encodeURIComponent(contact.id)}/${track}`;
+          link.textContent = track === 'agent' ? 'Full call' : 'Caller-side reply';
+          link.target = '_blank';
+          link.rel = 'noopener';
+          row.append(' · ', link);
+        }
+        list.append(row);
+      }
+      group.append(list);
+      groups.push(group);
+    }
+    if (document.getElementById('localHistoryRun').value === runId) details.replaceChildren(...groups);
+  } catch (err) {
+    details.textContent = err.message;
+  }
+}
+
 function confirmSingleCall() {
   const phoneInput = document.getElementById('singlePhone');
   const phone = phoneInput.value.trim();
@@ -285,14 +453,15 @@ async function doSingleCall() {
 }
 
 async function startRun(dryRun) {
+  showStartError();
   const r = await fetch('/api/run/start', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(buildParams(dryRun)),
   });
   const data = await r.json();
-  if (!data.ok) {
-    appendLog('[ERROR] ' + (data.error || 'Start failed'));
+  if (!r.ok || !data.ok) {
+    showStartError(data.detail || data.error || 'Run could not start');
     return;
   }
   appendLog('[INFO] Run started (PID ' + data.pid + ')' + (dryRun ? ' [DRY RUN]' : ''));
@@ -325,13 +494,16 @@ async function stopRun() {
 
 function startSSE() {
   if (sseSource) sseSource.close();
-  logIndex = document.getElementById('liveLog').querySelectorAll('.log-line').length;
+  logIndex = 0;
   sseSource = new EventSource('/api/run/stream?since=' + logIndex);
   sseSource.onmessage = (e) => {
     const msg = JSON.parse(e.data);
     if (msg.done) {
       appendLog('[INFO] Run finished — status: ' + msg.state.status);
       setRunningUI(false);
+      updateStatusPill(msg.state.status);
+      loadLocalHistory(localRunId);
+      localRunId = '';
       sseSource.close();
       sseSource = null;
       return;
@@ -343,6 +515,7 @@ function startSSE() {
     }
     if (msg.line !== undefined) {
       appendLog(msg.line);
+      logIndex += 1;
       detectState(msg.line);
     }
   };
@@ -360,15 +533,17 @@ function pollStatus() {
     const state = await r.json();
     updateStatusPill(state.status);
     updateStateCards(state.status);
+    const lr = await fetch('/api/run/lines?since=' + logIndex);
+    const ld = await lr.json();
+    ld.lines.forEach(l => appendLog(l));
+    logIndex = ld.next_index;
     if (state.is_running) {
-      // Fetch new lines
-      const lr = await fetch('/api/run/lines?since=' + logIndex);
-      const ld = await lr.json();
-      ld.lines.forEach(l => appendLog(l));
-      logIndex = ld.next_index;
       pollStatus();
     } else {
       setRunningUI(false);
+      updateStatusPill(state.status);
+      loadLocalHistory(localRunId);
+      localRunId = '';
     }
   }, 1500);
 }
@@ -446,6 +621,10 @@ function setRunningUI(running) {
   document.getElementById('btnDryRun').disabled = running;
   document.getElementById('btnSingleCall').disabled = running;
   document.getElementById('btnStop').disabled = !running;
+  document.querySelectorAll('input[name="localAgentProfile"]').forEach(box => { box.disabled = running; });
+  const localSelect = document.getElementById('btnLocalSelect');
+  if (localSelect) localSelect.disabled = running;
+  updateLocalSelection();
   const badge = document.getElementById('globalRunBadge');
   if (badge) badge.style.display = running ? 'inline-block' : 'none';
   updateStatusPill(running ? 'running' : 'idle');
@@ -475,6 +654,8 @@ async function toggleListenIn(enabled) {
 
 // On page load: sync UI with current status
 (async () => {
+  updateLocalSelection();
+  loadLocalHistory();
   const r = await fetch('/api/run/status');
   const state = await r.json();
   updateStatusPill(state.status);

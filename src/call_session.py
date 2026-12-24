@@ -44,6 +44,7 @@ class CallSession:
     notes: list[str] = field(default_factory=list)
     transcript_path: Optional[Path] = None
     recording_path: Optional[Path] = None
+    voicemail_beep_heard: bool = False
 
     def transition(self, new_state: CallState, note: str = "") -> None:
         allowed = _ALLOWED.get(self.state, set())

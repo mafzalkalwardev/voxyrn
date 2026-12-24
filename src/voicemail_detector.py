@@ -26,6 +26,7 @@ Usage in ConversationLoop:
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections import deque
@@ -338,12 +339,17 @@ class BeepDetector:
         if rms < self.config.speech_rms_threshold:
             # Silence — reset beep counter
             self._beep_frames_active = 0
+            self._beep_frequency = None
             return False
 
-        is_beep = self._is_beep_frame(frame, sr)
-        if is_beep:
+        frequency = self._beep_frame_frequency(frame, sr)
+        if frequency is not None:
+            if self._beep_frequency is not None and abs(frequency - self._beep_frequency) > 2 * sr / len(frame):
+                self._beep_frames_active = 0
+            if not self._beep_frames_active:
+                self._beep_frequency = frequency
             self._beep_frames_active += 1
-            frames_needed = int(
+            frames_needed = math.ceil(
                 self.config.min_duration_s * 1000 / self.config.frame_ms
             )
             if self._beep_frames_active >= frames_needed and not self._beep_confirmed:
@@ -351,11 +357,12 @@ class BeepDetector:
                 logger.info(
                     "[BEEP] Voicemail beep confirmed (%d frames, %.0f Hz band)",
                     self._beep_frames_active,
-                    (self.config.beep_low_hz + self.config.beep_high_hz) / 2,
+                    frequency,
                 )
                 return True
         else:
             self._beep_frames_active = 0
+            self._beep_frequency = None
 
         return False
 
@@ -369,30 +376,26 @@ class BeepDetector:
     def _reset_beep(self) -> None:
         self._beep_frames_active = 0
         self._beep_confirmed = False
+        self._beep_frequency = None
 
-    def _is_beep_frame(self, frame: np.ndarray, samplerate: int) -> bool:
-        """
-        Return True if the frame's FFT shows the majority of energy in the beep band.
-        """
+    def _beep_frame_frequency(self, frame: np.ndarray, samplerate: int) -> float | None:
+        """Find a single dominant tone. Speech also has energy in the beep band."""
         n = len(frame)
         if n < 64:
-            return False
+            return None
 
         # Hamming window to reduce FFT leakage
         windowed = frame * np.hamming(n)
-        mag = np.abs(np.fft.rfft(windowed))
+        power = np.abs(np.fft.rfft(windowed)) ** 2
         freqs = np.fft.rfftfreq(n, d=1.0 / samplerate)
 
-        if len(mag) < 2 or mag.sum() == 0:
-            return False
-
-        # Energy in beep band vs total
         mask_beep = (freqs >= self.config.beep_low_hz) & (freqs <= self.config.beep_high_hz)
-        energy_beep = float(mag[mask_beep].sum())
-        energy_total = float(mag.sum())
-
-        ratio = energy_beep / energy_total if energy_total > 0 else 0.0
-        return ratio >= self.config.energy_ratio_threshold
+        total = float(power.sum())
+        if not total or not mask_beep.any() or float(power[mask_beep].sum()) / total < self.config.energy_ratio_threshold:
+            return None
+        peak = int(np.argmax(np.where(mask_beep, power, 0)))
+        narrow_power = float(power[max(0, peak - 2):peak + 3].sum())
+        return float(freqs[peak]) if narrow_power / total >= 0.80 else None
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +568,9 @@ def wait_for_audio_beep(
     logger.info("[BEEP_WAIT] Listening for voicemail beep (timeout=%.1fs)", timeout)
 
     while time.monotonic() < deadline:
+        error = getattr(capture, "last_error", None)
+        if isinstance(error, BaseException):
+            raise RuntimeError(f"Mailbox audio capture failed: {error}") from error
         frame = capture.read(timeout=0.05) if capture else None
         if frame is None:
             continue
@@ -579,7 +585,7 @@ def wait_for_audio_beep(
             return True
 
     logger.info(
-        "[BEEP_WAIT] Beep not detected in %.1fs (%d frames); proceeding",
+        "[BEEP_WAIT] Beep not detected in %.1fs (%d frames)",
         timeout,
         frames_seen,
     )

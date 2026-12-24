@@ -66,26 +66,43 @@ class Fleet:
 
     def plan(self, accounts: list[dict]) -> FleetPlan:
         enabled = [row for row in accounts if row.get("enabled", True)]
-        account = enabled[0] if enabled else None
-        count = configured_line_count() if account else 0
         slots: list[AgentSlot] = []
-        if account is not None:
-            from src.gv_lines import line_plan
+        from src.gv_lines import line_plan, windows_line_plan
 
-            for row in line_plan(count):
+        windows = windows_line_plan()
+        if windows:
+            for row in windows:
                 slots.append(
                     AgentSlot(
                         index=row["index"],
-                        account_id=str(account.get("id") or ""),
-                        email=str(account.get("email") or ""),
+                        account_id=str(row.get("account_id") or ""),
+                        email=str(row.get("email") or ""),
                         profile_name=row["profile_name"],
                         loopback_device=row["loopback_device"],
                         capture_device=row["capture_device"],
-                        pulse_sink=row["pulse_sink"],
-                        pulse_source=row["pulse_source"],
+                        pulse_sink=row.get("pulse_sink") or "",
+                        pulse_source=row.get("pulse_source") or "",
                         state="idle" if row["signed_in"] else "needs_signin",
                     )
                 )
+        else:
+            account = enabled[0] if enabled else None
+            count = configured_line_count() if account else 0
+            if account is not None:
+                for row in line_plan(count):
+                    slots.append(
+                        AgentSlot(
+                            index=row["index"],
+                            account_id=str(account.get("id") or ""),
+                            email=str(account.get("email") or ""),
+                            profile_name=row["profile_name"],
+                            loopback_device=row["loopback_device"],
+                            capture_device=row["capture_device"],
+                            pulse_sink=row["pulse_sink"],
+                            pulse_source=row["pulse_source"],
+                            state="idle" if row["signed_in"] else "needs_signin",
+                        )
+                    )
         with self._lock:
             self.slots = slots
             self.queued = []

@@ -41,6 +41,7 @@ def test_check_env_ok(tmp_path, monkeypatch):
 def test_check_groq_no_key(monkeypatch):
     monkeypatch.delenv("OFFLINE_MODE", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_BACKEND", "groq")
     from src.preflight import check_groq_api
     r = check_groq_api(api_key="")
     assert r.status == "fail"
@@ -49,6 +50,7 @@ def test_check_groq_no_key(monkeypatch):
 
 def test_check_groq_placeholder(monkeypatch):
     monkeypatch.delenv("OFFLINE_MODE", raising=False)
+    monkeypatch.setenv("LLM_BACKEND", "groq")
     from src.preflight import check_groq_api
     r = check_groq_api(api_key="your_groq_api_key_here")
     assert r.status == "fail"

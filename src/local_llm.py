@@ -42,10 +42,7 @@ def _fit_messages(messages: list, max_chars: int = 6000) -> list:
 
 
 def resolve_model_path(path: str | None = None) -> Path:
-    raw = path or os.getenv(
-        "LOCAL_LLM_PATH",
-        "models/llm/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-    )
+    raw = path or os.getenv("LOCAL_LLM_PATH", "").strip() or "models/llm/qwen2.5-1.5b-instruct-q4_k_m.gguf"
     model = Path(raw).expanduser()
     if not model.is_absolute():
         model = Path(__file__).resolve().parent.parent / model
@@ -83,10 +80,11 @@ def get_llama(path: str | None = None):
         from src.infer_device import inference_plan
 
         gpu_layers = int(inference_plan()["gpu_layers"])
+        # The live dispatch system prompt alone can exceed 3,000 tokens.
         try:
-            ctx = int(os.getenv("LOCAL_LLM_CTX", "2048"))
+            ctx = int(os.getenv("LOCAL_LLM_CTX", "4096"))
         except ValueError:
-            ctx = 2048
+            ctx = 4096
         try:
             batch = int(os.getenv("LOCAL_LLM_BATCH", "256"))
         except ValueError:
@@ -135,7 +133,8 @@ class LocalChatClient:
             max_tokens = int(kwargs.get("max_tokens") or 80)
             temperature = float(kwargs.get("temperature") if kwargs.get("temperature") is not None else 0.7)
             # The queue owns the single loaded model (or the llama.cpp server).
-            os.environ.setdefault("LOCAL_LLM_PATH", self._outer._model_path or "")
+            if self._outer._model_path:
+                os.environ.setdefault("LOCAL_LLM_PATH", self._outer._model_path)
             content = complete(messages, max_tokens=max_tokens, temperature=temperature)
             return _Completion(content)
 

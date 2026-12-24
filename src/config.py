@@ -63,7 +63,7 @@ _DEFAULTS = {
     "allow_shared_audio_routes": False,
     "parallel_profiles": [],
     # VAD tuning — operators can adjust from Settings page
-    "vad_silence_frames": 7,              # frames of silence before utterance ends (7x30ms=210ms)
+    "vad_silence_frames": 14,             # 420ms allows a brief pause within the same caller turn
     "vad_speech_frames": 2,               # frames of speech required to start utterance
     # STT reliability
     "stt_retry_count": 2,                 # number of STT retries on empty/failure
@@ -163,6 +163,7 @@ class Config:
         self.stt_local_model: str = os.getenv(
             "STT_LOCAL_MODEL", j.get("stt_local_model", "base")
         )
+        self.stt_realtime_model: str = os.getenv("STT_REALTIME_MODEL", "").strip() or self.stt_local_model
         self.stt_compute_type: str = os.getenv(
             "STT_COMPUTE_TYPE", j.get("stt_compute_type", "int8")
         ).strip() or "int8"
@@ -317,7 +318,7 @@ class Config:
             os.getenv("MAX_SILENCE_SECONDS", j.get("max_silence_seconds", 8.0))
         )
         self.listen_after_tts_delay_ms: int = int(
-            os.getenv("LISTEN_AFTER_TTS_DELAY_MS", j.get("listen_after_tts_delay_ms", 250))
+            os.getenv("LISTEN_AFTER_TTS_DELAY_MS", j.get("listen_after_tts_delay_ms", 100))
         )
         self.use_thinking_fillers: bool = os.getenv(
             "USE_THINKING_FILLERS",

@@ -22,6 +22,8 @@ def default_diagnostics() -> dict[str, Any]:
         "capture_device_name": "",
         "capture_mode": "",
         "capture_rms": 0.0,
+        "listening_frames": 0,
+        "listening_peak_rms": 0.0,
         "vad_threshold": 0.0,
         "vad_detected": False,
         "speech_started_at": "",

@@ -17,8 +17,8 @@
 <form id="settingsForm" onsubmit="saveSettings(event)">
 
   <div class="panel">
-    <div class="panel-header"><h3 class="panel-title">Google Voice — Main line</h3></div>
-    <p class="field-hint" style="margin-bottom:1rem">Voxyrn uses one Google Voice account. It places one live call. Leave the audio fields blank to use <code>voxyrn_to_gv</code> and <code>voxyrn_from_gv.monitor</code>. Connect runs sign-in and stops if Google asks for a verification code.</p>
+    <div class="panel-header"><h3 class="panel-title">Google Voice Chrome lines</h3></div>
+    <p class="field-hint" style="margin-bottom:1rem">Each saved Chrome profile is one Google Voice line. On this Windows host the lines share the proven VB-CABLE pair and place one live call at a time. Connect runs sign-in and stops if Google asks for a verification code.</p>
     <div id="accountRows"></div>
     <div class="form-grid" style="margin-top:1rem">
       <input type="hidden" id="gvId" />
@@ -31,7 +31,7 @@
       <div class="form-group"><label class="check-row"><input id="gvEnabled" type="checkbox" checked /> Enabled for calling</label></div>
     </div>
     <div class="form-actions">
-      <button type="button" class="btn btn-primary" onclick="saveAccount()">Save Main line</button>
+      <button type="button" class="btn btn-primary" onclick="saveAccount()">Save Chrome line</button>
     </div>
     <div id="accountError" class="alert alert-error" style="display:none;margin-top:1rem"></div>
   </div>
@@ -69,7 +69,7 @@
     <div class="form-grid">
       <div class="form-group">
         <label>Profile Name <span class="label-hint">(folder inside chrome_profiles/)</span></label>
-        <input type="text" name="profile_name" value="{{ cfg.profile_name or 'sales_profile' }}" />
+        <input type="text" name="profile_name" value="{{ cfg.profile_name or 'gv_1' }}" />
       </div>
       <div class="form-group">
         <label>Contacts File Path</label>
@@ -239,21 +239,21 @@ function esc(value) {
 
 function renderAccounts() {
   const root = document.getElementById('accountRows');
-  const a = gvAccounts[0];
-  if (!a) {
-    root.innerHTML = '<div class="field-hint">No Main line saved yet. Enter the Google account below.</div>';
+  if (!gvAccounts.length) {
+    root.innerHTML = '<div class="field-hint">No Chrome lines saved yet. Enter a Google account below.</div>';
     return;
   }
-  editAccount(a.id);
-  root.innerHTML = `
+  if (!gvId.value) editAccount(gvAccounts[0].id);
+  root.innerHTML = gvAccounts.map(a => `
     <div class="panel" style="margin:0 0 .6rem;padding:1rem">
-      <strong>${esc(a.name || 'Main line')}</strong> &middot; ${esc(a.email)}
-      <div class="field-hint">Profile: ${esc(a.profile_name)} &middot; Audio: ${a.audio_ready ? 'configured' : 'missing'} &middot; Session: ${a.session_ready ? 'verified' : 'connect required'}${a.has_password ? ' &middot; encrypted password saved' : ''}</div>
+      <strong>${esc(a.name || a.profile_name)}</strong> &middot; ${esc(a.email)}
+      <div class="field-hint">Profile: ${esc(a.profile_name)} &middot; Audio: ${a.audio_ready ? 'configured' : 'missing'} &middot; Session: ${a.session_ready ? 'verified' : 'connect required'}${a.has_password ? ' &middot; encrypted password saved' : ''}${a.enabled ? '' : ' &middot; disabled'}</div>
       <div class="form-actions" style="margin-top:.6rem">
+        <button type="button" class="btn" onclick="editAccount('${a.id}')">Edit</button>
         <button type="button" class="btn" onclick="connectAccount('${a.id}')">Connect / Verify</button>
         <span id="gvStatus-${a.id}" class="field-hint">${esc(a.connect_message || '')}</span>
       </div>
-    </div>`;
+    </div>`).join('');
 }
 
 function editAccount(id) {

@@ -13,6 +13,9 @@ import queue
 import threading
 import time
 import wave
+from collections import deque
+from concurrent.futures import Future, TimeoutError
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 import difflib
@@ -30,7 +33,7 @@ from src.human_detector import HumanDetector
 from src.paths import runtime_base
 from src.realtime_diagnostics import DIAGNOSTICS_PATH, write_live_diagnostics
 from src.realtime_tts import RealtimeTTS
-from src.rust_core import CallEngine
+from src.rust_core import CallEngine, is_ringback_frame
 from src.stt import GroqWhisperSTT
 from src.vad import EnergyVAD, VADConfig
 from src.voicemail_detector import (
@@ -41,6 +44,12 @@ from src.voicemail_detector import (
 
 
 logger = logging.getLogger("GoogleVoiceAgent")
+
+
+@dataclass
+class _OpeningTurn:
+    audio: np.ndarray
+    transcript: Future[str]
 
 _SAMPLERATE = 16000
 _VM_EVIDENCE_MAX_SECONDS = 30.0
@@ -87,6 +96,7 @@ class ConversationLoop:
         realtime_debug: bool = True,
         diagnostics_path: Optional[Path] = None,
         capture_factory: Optional[Callable[..., AudioCapture]] = None,
+        initial_caller_frames: tuple[np.ndarray, ...] = (),
         voicemail_detect_seconds: float = 15.0,
         use_thinking_fillers: bool = True,
         filler_probability: float = 0.7,
@@ -124,14 +134,17 @@ class ConversationLoop:
         self._realtime_debug = realtime_debug
         self._diagnostics_path = diagnostics_path or DIAGNOSTICS_PATH
         self._capture_factory = capture_factory or AudioCapture
+        self._initial_caller_frames = deque(initial_caller_frames)
 
         self._stop_event = threading.Event()
         self._takeover_event = threading.Event()
-        self._speech_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=8)
+        self._speech_q: queue.Queue[np.ndarray | _OpeningTurn] = queue.Queue(maxsize=8)
+        self._opening_turn: _OpeningTurn | None = None
 
         self._calibration_event = threading.Event()
         self._answer_confirmed = threading.Event()
         self._response_active = threading.Event()
+        self._barge_in = threading.Event()
 
         self._capture: Optional[AudioCapture] = None
         self._hotkeys: Optional[HotkeyListener] = None
@@ -151,6 +164,7 @@ class ConversationLoop:
 
         self._state_lock = threading.Lock()
         self._diag_lock = threading.Lock()
+        self._next_capture_diagnostics = 0.0
         self._state = STATE_WAITING_FOR_ANSWER
         self._loop_iteration = 0
         self._capture_suppress_until = 0.0
@@ -160,11 +174,20 @@ class ConversationLoop:
         self._speech_started_wall = ""
         self._speech_started_monotonic = 0.0
         self._last_capture_rms = 0.0
+        self._listening_frames = 0
+        self._listening_peak_rms = 0.0
+        self._run_started_at = 0.0
+        self._opening_pcm_at = 0.0
+        self._first_stt_at = 0.0
+        self._first_segment_at = 0.0
+        self._first_stt_started_at = 0.0
+        self._reply_pcm_at = 0.0
         self._last_segment_path = ""
         self._last_stt_text = ""
         self._last_empty_stt_reason = ""
         self._last_tts_text = ""
         self._last_tts_duration = 0.0
+        self._tts_label = ""
         self._last_voicemail_classifier_label = ""
 
         # Tony echo semantic suppression settings
@@ -223,8 +246,19 @@ class ConversationLoop:
         self._calibration_event.clear()
         self._answer_confirmed.clear()
         self._response_active.clear()
+        self._barge_in.clear()
+        self._opening_turn = None
 
         self._loop_iteration = 0
+        self._last_capture_rms = 0.0
+        self._listening_frames = 0
+        self._listening_peak_rms = 0.0
+        self._run_started_at = time.monotonic()
+        self._opening_pcm_at = 0.0
+        self._first_stt_at = 0.0
+        self._first_segment_at = 0.0
+        self._first_stt_started_at = 0.0
+        self._reply_pcm_at = 0.0
         self._last_speech_activity = time.monotonic()
 
         # Reset voicemail detection window for this call.
@@ -312,7 +346,13 @@ class ConversationLoop:
                         if hasattr(self.tts, "prewarm_line"):
                             self.tts.prewarm_line(line)
                         self._write_transcript("Tony", line)
+                        open_started = time.perf_counter()
                         self._play_tts_blocking(line, STATE_SPEAKING_OPENING, "opening")
+                        logger.info(
+                            "[LATENCY] opening_tts_ms=%.0f text=%r",
+                            (time.perf_counter() - open_started) * 1000.0,
+                            line[:80],
+                        )
                     else:
                         logger.warning("[CALL] Opening line empty; entering listening mode")
                         self._set_state(STATE_LISTENING, "opening line empty")
@@ -385,14 +425,6 @@ class ConversationLoop:
 
     def _wait_before_opening(self) -> None:
         if self._wait_for_human_audio:
-            calibrated = self._wait_stop_or_event(self._calibration_event, timeout=10.0)
-            if self._stop_event.is_set():
-                return
-            if calibrated:
-                logger.info("[CALL] VAD calibrated; listening for inbound human audio")
-            else:
-                logger.warning("[CALL] VAD calibration timed out; proceeding with opening wait")
-
             listen_for = self._human_audio_timeout
             if self._session is not None:
                 listen_for = min(listen_for, self._dead_air_seconds)
@@ -426,6 +458,8 @@ class ConversationLoop:
         """
         if self._stop_event.is_set() or self._voicemail_detected:
             return
+        if self._vm_human_detected:
+            return
         if not self._answer_confirmed.is_set():
             return
         deadline = time.monotonic() + 3.2
@@ -435,6 +469,8 @@ class ConversationLoop:
             detector = self._voicemail_detector
             if detector.beep_ready:
                 self._confirm_voicemail("beep tone", 0.95)
+                return
+            if self._vm_human_detected:
                 return
             duration = detector.continuous_greeting_duration_seconds
             if duration >= 0.2:
@@ -481,6 +517,27 @@ class ConversationLoop:
             "capture_device_name": capture_diag.get("selected_device_name", ""),
             "capture_mode": capture_diag.get("capture_mode", ""),
             "capture_rms": self._last_capture_rms,
+            "listening_frames": self._listening_frames,
+            "listening_peak_rms": self._listening_peak_rms,
+            "opening_pcm_s": (
+                self._opening_pcm_at - self._run_started_at if self._opening_pcm_at else None
+            ),
+            "opening_to_first_stt_s": (
+                self._first_stt_at - self._opening_pcm_at
+                if self._first_stt_at and self._opening_pcm_at else None
+            ),
+            "first_stt_to_reply_pcm_s": (
+                self._reply_pcm_at - self._first_stt_at
+                if self._reply_pcm_at and self._first_stt_at else None
+            ),
+            "first_segment_to_stt_start_s": (
+                self._first_stt_started_at - self._first_segment_at
+                if self._first_stt_started_at and self._first_segment_at else None
+            ),
+            "first_transcription_s": (
+                self._first_stt_at - self._first_stt_started_at
+                if self._first_stt_at and self._first_stt_started_at else None
+            ),
             "rust_first_turn": self._rust_first_turn,
             "rust_ringback": self._rust_ringback,
             "vad_threshold": self._vad.config.speech_threshold,
@@ -505,6 +562,11 @@ class ConversationLoop:
                 write_live_diagnostics(payload, self._diagnostics_path)
         except Exception as exc:
             logger.debug("Realtime diagnostics write skipped: %s", exc)
+
+    def _write_capture_diagnostics(self, now: float, detected: bool) -> None:
+        if now >= self._next_capture_diagnostics:
+            self._next_capture_diagnostics = now + 0.25
+            self._write_diagnostics(vad_detected=detected)
 
     def _capture_diagnostics(self) -> dict:
         if not self._capture:
@@ -544,9 +606,10 @@ class ConversationLoop:
             diag.get("selected_device_name", ""),
             self._vad.config.speech_threshold,
         )
-        if not ready:
-            logger.warning("[CAPTURE] Capture device did not report ready within 5s")
         self._write_diagnostics()
+        if not ready:
+            error = getattr(self._capture, "last_error", None)
+            raise RuntimeError(f"Caller audio capture unavailable: {error or 'stream did not open within 5 seconds'}")
 
     # ------------------------------------------------------------------ #
     # Transcript and recording helpers
@@ -618,6 +681,11 @@ class ConversationLoop:
 
     def _record_tony_audio(self, audio: np.ndarray, samplerate: int) -> None:
         """Add Tony's synthesized TTS to the mixed call recording timeline."""
+        if np.size(audio) and np.max(np.abs(audio)) >= 0.001:
+            if self._tts_label in {"opening", "screening"} and not self._opening_pcm_at:
+                self._opening_pcm_at = time.monotonic()
+            elif self._tts_label == "reply" and not self._reply_pcm_at:
+                self._reply_pcm_at = time.monotonic()
         self._record_audio_segment(audio, samplerate, offset_seconds=None)
 
     def _record_audio_segment(
@@ -669,9 +737,10 @@ class ConversationLoop:
         if not self._realtime_debug:
             return ""
         try:
-            _SEGMENT_DIR.mkdir(parents=True, exist_ok=True)
-            name = f"speech_{time.strftime('%Y%m%d_%H%M%S')}_{self._loop_iteration + 1:03d}.wav"
-            path = _SEGMENT_DIR / name
+            segment_dir = _SEGMENT_DIR if self._diagnostics_path == DIAGNOSTICS_PATH else self._diagnostics_path.parent / "segments"
+            segment_dir.mkdir(parents=True, exist_ok=True)
+            name = f"speech_{time.time_ns()}_{self._loop_iteration + 1:03d}.wav"
+            path = segment_dir / name
             pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
             with wave.open(str(path), "wb") as wf:
                 wf.setnchannels(1)
@@ -711,6 +780,7 @@ class ConversationLoop:
     def _capture_loop(self) -> None:
         logger.info("[CAPTURE] Capture processing thread started")
         calibration: list[np.ndarray] = []
+        barge_frames = 0
         if self._calibrate_frames == 0:
             self._calibration_event.set()
 
@@ -718,10 +788,15 @@ class ConversationLoop:
             capture_error = getattr(self._capture, "last_error", None)
             if isinstance(capture_error, BaseException):
                 logger.error("[CAPTURE] AudioCapture failed: %s", capture_error)
+                if self._session is not None and self._session.state == CallState.CONNECTED:
+                    self._session.transition(CallState.FAILED, f"caller audio capture failed: {capture_error}")
                 self.stop()
                 return
 
-            frame = self._capture.read(timeout=0.05) if self._capture else None
+            frame = (
+                self._initial_caller_frames.popleft() if self._initial_caller_frames
+                else self._capture.read(timeout=0.05) if self._capture else None
+            )
             now = time.monotonic()
             if frame is None:
                 self._maybe_end_screening_wait(now)
@@ -730,8 +805,13 @@ class ConversationLoop:
 
             frame = np.asarray(frame, dtype=np.float32)
             self._write_recording_frame(frame)
+            if is_ringback_frame(frame):
+                self._rust_ringback = "ringing"
+                barge_frames = 0
+                self._vad.reset()
+                continue
             threshold = self._vad.config.speech_threshold
-            speaking = bool(self.tts.is_speaking())
+            speaking = self.tts.is_playing() if isinstance(self.tts, RealtimeTTS) else bool(self.tts.is_speaking())
             try:
                 gate = self._rust.push(frame, agent_speaking=speaking, threshold=float(threshold))
                 rms = float(gate["rms"])
@@ -745,24 +825,29 @@ class ConversationLoop:
             self._log_rms_if_due(now, rms, threshold)
 
             if speaking:
-                if gate["barge_in"]:
-                    logger.info(
-                        "[CAPTURE] Barge-in audio while TTS speaking rms=%.4f threshold=%.4f; stopping Tony",
-                        rms,
-                        threshold,
-                    )
-                    self.tts.stop()
-                    self._answer_confirmed.set()
-                    self._capture_suppress_until = time.monotonic() + 0.08
-                self._vad.reset()
-                self._write_diagnostics(vad_detected=False)
-                continue
+                barge_frames = barge_frames + 1 if gate["barge_in"] else 0
+                if barge_frames < 2:
+                    self._vad.reset()
+                    self._write_capture_diagnostics(now, False)
+                    continue
+                logger.info(
+                    "[CAPTURE] Barge-in audio while TTS playing rms=%.4f threshold=%.4f",
+                    rms,
+                    threshold,
+                )
+                self._barge_in.set()
+                self._capture_suppress_until = 0.0
+                self.tts.stop()
+                self._answer_confirmed.set()
+            barge_frames = 0
 
             if now < self._capture_suppress_until:
                 self._vad.reset()
-                self._write_diagnostics(vad_detected=False)
+                self._write_capture_diagnostics(now, False)
                 continue
 
+            self._listening_frames += 1
+            self._listening_peak_rms = max(self._listening_peak_rms, rms)
             self._maybe_calibrate(calibration, frame, rms)
 
             if not self._answer_confirmed.is_set() and rms >= threshold:
@@ -815,7 +900,7 @@ class ConversationLoop:
             segment = self._vad.process_frame(frame)
 
             after = self._vad.is_in_speech
-            self._write_diagnostics(vad_detected=after or rms >= threshold)
+            self._write_capture_diagnostics(now, after or rms >= threshold)
 
             if not before and after:
                 self._speech_started_monotonic = now
@@ -947,6 +1032,7 @@ class ConversationLoop:
         if self._session is not None and not self._session.is_terminal():
             try:
                 self._session.outcome = "voicemail"
+                self._session.voicemail_beep_heard = bool(self._voicemail_detector.beep_ready)
                 self._session.transition(CallState.VOICEMAIL, detail)
             except ValueError:
                 pass
@@ -965,24 +1051,22 @@ class ConversationLoop:
         return self._last_inbound_segment is not None
 
     def _end_if_dead_air(self) -> None:
-        """An answered line that never speaks is not a pitch and not a recording."""
+        """Require a frame from a quiet pickup, or speech when configured."""
         if self._session is None or self._stop_event.is_set() or self._voicemail_detected:
             return
-        if self._screening_spoken or self._inbound_activity():
-            return
         deadline = self._vm_answer_started_monotonic + self._dead_air_seconds
-        while time.monotonic() < deadline and not self._stop_event.is_set():
+        while not self._stop_event.is_set():
             if self._voicemail_detected or self._screening_spoken or self._inbound_activity():
                 return
-            time.sleep(0.05)
-        if (
-            self._stop_event.is_set()
-            or self._voicemail_detected
-            or self._screening_spoken
-            or self._inbound_activity()
-        ):
-            return
-        self._mark_no_answer()
+            if not self._wait_for_human_audio and self._listening_frames:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if not self._listening_frames:
+                    logger.warning("[CAPTURE] Caller capture delivered no frames before opening")
+                self._mark_no_answer()
+                return
+            self._stop_event.wait(min(0.05, remaining))
 
     def _maybe_end_screening_wait(self, now: float) -> bool:
         if (
@@ -1013,7 +1097,7 @@ class ConversationLoop:
         self.stop()
 
     def _classify_before_opening(self) -> None:
-        """Read the first thing they say before the sales pitch starts."""
+        """Give the first caller utterance a short head start on screening detection."""
         if self._session is None or self._stop_event.is_set() or self._voicemail_detected:
             return
         if not self._inbound_activity():
@@ -1024,30 +1108,15 @@ class ConversationLoop:
                 time.sleep(0.05)
         if not self._inbound_activity() or self._voicemail_detected or self._stop_event.is_set():
             return
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not self._stop_event.is_set() and not self._voicemail_detected:
-            segment = self._last_inbound_segment
-            if segment is not None:
-                self._transcribe_for_detection(segment)
-                return
-            time.sleep(0.05)
-
-    def _transcribe_for_detection(self, segment: np.ndarray) -> None:
-        if (self._vm_latest_transcript or "").strip() or self._stop_event.is_set():
+        turn = self._opening_turn
+        if turn is None:
             return
         try:
-            transcript = self.stt.transcribe(
-                segment,
-                samplerate=_SAMPLERATE,
-                prompt=self._stt_prompt,
-            )
-        except Exception as exc:
-            logger.debug("[STT] opening classify failed: %s", exc)
+            transcript = turn.transcript.result(timeout=0.25)
+        except TimeoutError:
             return
-        transcript = (transcript or "").strip()
         if not transcript:
             return
-        self._vm_latest_transcript = transcript
         logger.info("[STT] opening_text=%s", transcript)
         if VoicemailDetector.is_screening_transcript(transcript):
             self._speak_screening_line()
@@ -1203,7 +1272,12 @@ class ConversationLoop:
             self._set_state(STATE_LISTENING, "speech queue full")
             return
 
-        self._speech_q.put(segment)
+        queued = segment
+        if not self._first_segment_at:
+            self._first_segment_at = ended_monotonic
+        if not self._response_active.is_set() and getattr(self, "_opening_turn", None) is None:
+            queued = self._kick_early_voicemail_stt(segment)
+        self._speech_q.put(queued)
         if self._response_active.is_set():
             logger.info("[VAD] queued %.2fs speech segment for STT", duration)
         else:
@@ -1211,46 +1285,49 @@ class ConversationLoop:
                 "[VAD] queued %.2fs speech segment for STT after opening completes",
                 duration,
             )
-            # Do not wait for Ashley's opening to finish — mailbox keywords
-            # often arrive in the first greeting while TTS is still speaking.
-            self._kick_early_voicemail_stt(segment)
             self._set_state(STATE_LISTENING, "speech queued until response loop activates")
 
-    def _kick_early_voicemail_stt(self, segment: np.ndarray) -> None:
-        """Transcribe inbound audio during the opening for mailbox/human cues."""
-        if self._voicemail_detected or self._stop_event.is_set():
-            return
-        audio = np.asarray(segment, dtype=np.float32).reshape(-1).copy()
+    def _kick_early_voicemail_stt(self, segment: np.ndarray) -> _OpeningTurn:
+        """Decode the first utterance once for both answer detection and reply."""
+        turn = _OpeningTurn(segment, Future())
+        self._opening_turn = turn
         worker = threading.Thread(
-            target=self._early_voicemail_stt_worker,
-            args=(audio,),
+            target=self._transcribe_opening_turn,
+            args=(turn,),
             daemon=True,
             name="EarlyVoicemailSTT",
         )
         worker.start()
+        return turn
 
-    def _early_voicemail_stt_worker(self, audio: np.ndarray) -> None:
-        if self._voicemail_detected or self._stop_event.is_set():
-            return
+    def _transcribe_opening_turn(self, turn: _OpeningTurn) -> None:
+        transcript = ""
         try:
-            transcript = (self.stt.transcribe(audio, samplerate=_SAMPLERATE) or "").strip()
+            transcript = self._early_voicemail_stt_worker(turn.audio)
+        finally:
+            turn.transcript.set_result(transcript)
+
+    def _early_voicemail_stt_worker(self, audio: np.ndarray) -> str:
+        if self._voicemail_detected or self._stop_event.is_set():
+            return ""
+        try:
+            transcript = (self.stt.transcribe(audio, samplerate=_SAMPLERATE, prompt=self._stt_prompt) or "").strip()
         except Exception as exc:
             logger.warning("[VM] early STT failed: %s", exc)
-            return
+            return ""
         if not transcript or self._voicemail_detected or self._stop_event.is_set():
-            return
+            return ""
         if self._is_tony_echo_transcript(transcript):
-            return
+            return ""
         logger.info("[VM] early STT during opening: %s", transcript)
         self._vm_latest_transcript = transcript
         duration = len(audio) / float(_SAMPLERATE)
         if VoicemailDetector.keyword_count(transcript) > 0:
             self._write_transcript("Prospect", transcript)
             self._evaluate_voicemail_evidence(time.monotonic())
-            return
+            return transcript
         if VoicemailDetector.is_screening_transcript(transcript):
-            self._speak_screening_line()
-            return
+            return transcript
         human = self._human_detector.classify(
             transcript=transcript,
             speech_duration_seconds=duration,
@@ -1260,11 +1337,11 @@ class ConversationLoop:
             has_speech_like=True,
         )
         if human.detected:
-            self._write_transcript("Prospect", transcript)
             self._lock_human_pickup(
                 ", ".join(human.reasons) or "early human transcript",
                 human.confidence,
             )
+        return transcript
 
     def _log_rms_if_due(self, now: float, rms: float, threshold: float) -> None:
         if now < self._next_rms_log:
@@ -1274,7 +1351,7 @@ class ConversationLoop:
             diag = self._capture_diagnostics()
             logger.info(
                 "[AUDIO] state=%s rms=%.4f vad_threshold=%.4f vad_detected=%s "
-                "capture_device='%s' index=%s iteration=%d",
+                "capture_device='%s' index=%s iteration=%d listening_frames=%d listening_peak_rms=%.4f",
                 self._state,
                 rms,
                 threshold,
@@ -1282,6 +1359,8 @@ class ConversationLoop:
                 diag.get("selected_device_name") or self.capture_device_hint,
                 diag.get("selected_device_index"),
                 self._loop_iteration,
+                self._listening_frames,
+                self._listening_peak_rms,
             )
             self._write_diagnostics()
 
@@ -1323,7 +1402,7 @@ class ConversationLoop:
 
         while not self._stop_event.is_set():
             try:
-                audio_segment = self._speech_q.get(timeout=0.25)
+                turn = self._speech_q.get(timeout=0.25)
             except queue.Empty:
                 continue
 
@@ -1361,6 +1440,7 @@ class ConversationLoop:
                     logger.debug("[RESPONSE] filler skipped: %s", exc)
 
             self._loop_iteration += 1
+            audio_segment = turn.audio if isinstance(turn, _OpeningTurn) else turn
             duration = len(audio_segment) / float(_SAMPLERATE)
             self._set_state(STATE_TRANSCRIBING, f"audio_duration={duration:.2f}s")
 
@@ -1371,9 +1451,9 @@ class ConversationLoop:
                 or self._stt_prompt
             )
 
+            stt_started_at = time.monotonic()
             try:
-                transcript = self.stt.transcribe(
-
+                transcript = turn.transcript.result() if isinstance(turn, _OpeningTurn) else self.stt.transcribe(
                     audio_segment,
                     samplerate=_SAMPLERATE,
                     prompt=dynamic_prompt,
@@ -1397,6 +1477,12 @@ class ConversationLoop:
                 logger.info("[STT] Empty reason=%s", reason)
                 self._set_state(STATE_LISTENING, "empty STT; waiting for next speech")
                 continue
+            if (
+                isinstance(turn, _OpeningTurn) and self._opening_pcm_at
+                and self._normalize_text_for_similarity(transcript) in {"hi", "hello", "hello hello", "hey"}
+            ):
+                self._set_state(STATE_LISTENING, "opening already answered pickup greeting")
+                continue
 
             # Tony self-talk suppression: if STT transcript looks like our last TTS output,
             # treat it as echo and ignore it.
@@ -1408,6 +1494,10 @@ class ConversationLoop:
                 continue
 
             self._last_stt_text = transcript
+            if not self._first_stt_at:
+                if not isinstance(turn, _OpeningTurn):
+                    self._first_stt_started_at = stt_started_at
+                self._first_stt_at = time.monotonic()
             self._last_empty_stt_reason = ""
             logger.info("[STT] response_text=%s", transcript)
 
@@ -1421,7 +1511,7 @@ class ConversationLoop:
                     self._speak_screening_line()
                 logger.info("[CALL] Screening prompt kept on the line; not a mailbox")
                 self._set_state(STATE_LISTENING, "waiting after screening")
-                return
+                continue
             self._screening_cleared = True
             if self._evaluate_voicemail_evidence(time.monotonic()):
                 return
@@ -1444,21 +1534,32 @@ class ConversationLoop:
                 logger.info("[CALL] Person spoke after screening; continuing the sale")
 
             self._set_state(STATE_THINKING, "generating LLM reply")
+            think_started = time.perf_counter()
+            first_audio_ms: float | None = None
             if self._stream_llm_replies and hasattr(self.agent, "respond_to_streaming"):
                 spoken_parts: list[str] = []
 
                 def _on_clause(clause: str) -> None:
+                    nonlocal first_audio_ms
                     if self._stop_event.is_set() or not clause.strip():
                         return
                     spoken_parts.append(clause)
                     self._write_transcript("Tony", clause)
                     self._last_tts_text = " ".join(spoken_parts)
+                    if first_audio_ms is None:
+                        first_audio_ms = (time.perf_counter() - think_started) * 1000.0
+                        logger.info(
+                            "[LATENCY] stt_to_first_tts_ms=%.0f prospect=%r",
+                            first_audio_ms,
+                            transcript[:80],
+                        )
                     # Same TTS path for every sentence — avoids mixed neural + SAPI voices.
                     self._play_tts_blocking(clause, STATE_SPEAKING_REPLY, "reply")
 
                 response = self.agent.respond_to_streaming(transcript, _on_clause)
             else:
                 response = self.agent.respond_to(transcript)
+                agent_ms = (time.perf_counter() - think_started) * 1000.0
                 if not response:
                     logger.info("[RESPONSE] Empty LLM response; returning to listening")
                     self._set_state(STATE_LISTENING, "empty LLM response")
@@ -1466,6 +1567,13 @@ class ConversationLoop:
                 logger.info("[RESPONSE] Tony: %s", response)
                 self._write_transcript("Tony", response)
                 self._last_tts_text = response
+                first_audio_ms = agent_ms
+                logger.info(
+                    "[LATENCY] stt_to_first_tts_ms=%.0f agent_ms=%.0f prospect=%r",
+                    first_audio_ms,
+                    agent_ms,
+                    transcript[:80],
+                )
                 self._play_tts_async_like(response, STATE_SPEAKING_REPLY, "reply")
 
             if self._stop_event.is_set():
@@ -1498,6 +1606,8 @@ class ConversationLoop:
         """Play TTS while preferring speak_async (used by unit tests)."""
         if not text.strip() or self._stop_event.is_set():
             return
+        self._barge_in.clear()
+        self._tts_label = label
         self._set_state(state, f"tts_{label}_start")
         self._last_tts_text = text
         self._write_diagnostics(last_tts_text=text)
@@ -1511,6 +1621,7 @@ class ConversationLoop:
             else:
                 self.tts.speak(text)
         finally:
+            self._tts_label = ""
             duration = time.monotonic() - start
             self._last_tts_duration = duration
             logger.info("[TTS] %s finished duration=%.2fs text=%s", label, duration, text)
@@ -1524,6 +1635,8 @@ class ConversationLoop:
         if not text.strip() or self._stop_event.is_set():
 
             return
+        self._barge_in.clear()
+        self._tts_label = label
         self._set_state(state, f"tts_{label}_start")
         self._last_tts_text = text
         self._write_diagnostics(last_tts_text=text)
@@ -1535,6 +1648,7 @@ class ConversationLoop:
             self.tts.speak(text)
 
         finally:
+            self._tts_label = ""
             duration = time.monotonic() - start
 
             self._last_tts_duration = duration
@@ -1546,23 +1660,13 @@ class ConversationLoop:
             self._after_tts(label)
 
     def _after_tts(self, label: str) -> None:
-        if self._listen_after_tts_delay_s > 0:
+        if self._listen_after_tts_delay_s > 0 and not self._barge_in.is_set():
             self._capture_suppress_until = time.monotonic() + self._listen_after_tts_delay_s
             logger.info(
                 "[TTS] suppressing Tony echo for %.0fms after %s",
                 self._listen_after_tts_delay_s * 1000.0,
                 label,
             )
-            time.sleep(self._listen_after_tts_delay_s)
-        if self._capture:
-            clear_fn = getattr(self._capture, "clear", None)
-            if callable(clear_fn):
-                try:
-                    dropped = clear_fn()
-                    logger.info("[TTS] post-%s capture buffer clear dropped_frames=%s", label, dropped)
-                except Exception as exc:
-                    logger.debug("[TTS] capture buffer clear skipped: %s", exc)
-        self._vad.reset()
         self._last_speech_activity = time.monotonic()
         self._next_silence_log = self._last_speech_activity + self._max_silence_seconds
         if not self._stop_event.is_set():

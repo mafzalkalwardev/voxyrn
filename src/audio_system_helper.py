@@ -29,10 +29,49 @@ _SYSTEM_IO_LOCK = threading.Lock()
 
 
 def session_portaudio_works() -> bool:
+    """True only when PortAudio can list at least one input and one output.
+
+    An empty device list used to count as success and caused console-restore to
+    skip ``tscon`` while Chrome still saw 0 inputs / 0 outputs.
+    """
     try:
         import sounddevice as sd
 
-        sd.query_devices()
+        devices = list(sd.query_devices())
+        if not devices:
+            return False
+        has_input = any(int(device.get("max_input_channels") or 0) > 0 for device in devices)
+        has_output = any(int(device.get("max_output_channels") or 0) > 0 for device in devices)
+        return has_input and has_output
+    except Exception:
+        return False
+
+
+def wasapi_route_visible(
+    playback: str = "",
+    capture: str = "",
+    *,
+    endpoint_id: str = "",
+) -> bool:
+    """True when the configured WASAPI playback/capture names exist in this session."""
+    playback = (playback or "").strip()
+    capture = (capture or "").strip()
+    if not playback and not capture:
+        return session_portaudio_works()
+    try:
+        import sounddevice as sd
+
+        from src.line_audio import exact_wasapi_device
+
+        if playback:
+            exact_wasapi_device(
+                sd,
+                playback,
+                capture=False,
+                endpoint_id=endpoint_id or "",
+            )
+        if capture:
+            exact_wasapi_device(sd, capture, capture=True)
         return True
     except Exception:
         return False

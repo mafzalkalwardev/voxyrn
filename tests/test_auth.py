@@ -132,3 +132,42 @@ def test_healthz_is_public():
     response = client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_local_console_opens_dashboard_without_login(monkeypatch):
+    monkeypatch.delenv("VOXYRN_REQUIRE_LOGIN", raising=False)
+    monkeypatch.delenv("VOXYRN_SERVER", raising=False)
+    client = TestClient(app, client=("127.0.0.1", 50000))
+
+    home = client.get("/", follow_redirects=False)
+    assert home.status_code == 303
+    assert home.headers["location"] == "/dashboard"
+
+    login = client.get("/login", follow_redirects=False)
+    assert login.status_code == 303
+    assert login.headers["location"] == "/dashboard"
+
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 200
+    assert "Log out" not in dashboard.text
+
+    status = client.get("/api/run/status")
+    assert status.status_code == 200
+
+
+def test_local_console_still_requires_login_off_loopback(monkeypatch):
+    monkeypatch.delenv("VOXYRN_REQUIRE_LOGIN", raising=False)
+    monkeypatch.delenv("VOXYRN_SERVER", raising=False)
+    client = TestClient(app, client=("192.168.1.20", 50000))
+    response = client.get("/dashboard", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/login")
+
+
+def test_server_mode_keeps_login_on_loopback(monkeypatch):
+    monkeypatch.delenv("VOXYRN_REQUIRE_LOGIN", raising=False)
+    monkeypatch.setenv("VOXYRN_SERVER", "1")
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    response = client.get("/dashboard", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/login")

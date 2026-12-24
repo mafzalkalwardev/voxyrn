@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from src.call_session import CallSession, CallState
 from src.conversation_loop import ConversationLoop
-from src.main import _run_realtime_loop
+from src.main import _deliver_voicemail_and_hangup, _has_audio_signal, _run_realtime_loop
 from src.voicemail_detector import VoicemailDetector
 
 
@@ -15,6 +15,7 @@ class _FakeLoop:
 
     def run(self, session=None, opening_line=None, auto_opening=True):
         session.transition(CallState.VOICEMAIL, "test voicemail beep")
+        session.voicemail_beep_heard = True
         self._stopped = True
 
     def is_stopped(self):
@@ -22,6 +23,50 @@ class _FakeLoop:
 
     def stop(self):
         self._stopped = True
+
+
+def test_voicemail_without_recording_beep_never_plays():
+    session = CallSession(phone="+15551234567", contact_name="Test")
+    session.transition(CallState.DIALING)
+    session.transition(CallState.VOICEMAIL)
+    browser = MagicMock()
+    browser.is_call_active.return_value = True
+    with (
+        patch("src.audio_capture.AudioCapture"),
+        patch("src.voicemail_detector.wait_for_audio_beep", return_value=False),
+        patch("src.main._play_audio") as play_audio,
+    ):
+        assert not _deliver_voicemail_and_hangup(browser, session, Path("drop.wav"), "Cable", True, MagicMock())
+    play_audio.assert_not_called()
+    browser.hangup_call.assert_called_once()
+    assert session.outcome == "voicemail_failed"
+    assert session.state == CallState.FAILED
+
+
+def test_wave_with_only_silence_does_not_pass_audio_validation(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    path = tmp_path / "drop.wav"
+    sf.write(str(path), np.zeros(8000), 8000)
+    assert not _has_audio_signal(path)
+    sf.write(str(path), 0.1 * np.sin(2 * np.pi * 180 * np.arange(8000) / 8000), 8000)
+    assert _has_audio_signal(path)
+
+
+def test_drop_is_failed_when_playback_never_reaches_the_managed_microphone():
+    session = CallSession(phone="+15551234567", contact_name="Test")
+    session.transition(CallState.DIALING)
+    session.transition(CallState.VOICEMAIL)
+    session.voicemail_beep_heard = True
+    browser = MagicMock()
+    browser.line_route = {"profile_name": "gv_1"}
+    browser.is_call_active.return_value = True
+    browser.stop_line_monitor.return_value = 0.0
+    with patch("src.main._play_audio", return_value=True), patch("src.main.time.sleep"):
+        assert not _deliver_voicemail_and_hangup(browser, session, Path("drop.wav"), "Cable", True, MagicMock())
+    browser.unmute_call_microphone.assert_called_once()
+    assert session.outcome == "voicemail_failed"
 
 
 def test_realtime_voicemail_detection_plays_voicemail_audio():
@@ -188,6 +233,7 @@ def test_short_inbound_burst_locks_human_before_fingerprint_can_drop():
     loop._write_diagnostics = MagicMock()
     loop._write_speech_segment = MagicMock(return_value="")
     loop._kick_early_voicemail_stt = MagicMock()
+    loop._first_segment_at = 0.0
     loop._last_inbound_segment = None
     loop._last_segment_path = ""
     loop._last_speech_activity = 0.0

@@ -139,9 +139,14 @@ def voxyrn_display() -> str:
 
 
 def chromedriver_service():
-    """A Selenium Service on Linux, or None so Windows keeps webdriver-manager."""
+    """Use an explicitly configured driver or the platform's normal discovery."""
     if not sys.platform.startswith("linux"):
-        return None
+        driver = find_chromedriver()
+        if driver is None:
+            return None
+        from selenium.webdriver.chrome.service import Service
+
+        return Service(driver)
     from selenium.webdriver.chrome.service import Service
 
     from src.linux_audio import chromium_pulse_env

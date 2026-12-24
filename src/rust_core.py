@@ -13,6 +13,7 @@ import importlib.util
 import logging
 import os
 import shutil
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -127,6 +128,31 @@ def _rms(frame: np.ndarray) -> float:
 
 def _should_barge(agent_speaking: bool, level: float, threshold: float) -> bool:
     return bool(agent_speaking) and level >= max(threshold * 2.0, threshold + 0.01)
+
+
+@lru_cache(maxsize=4)
+def _ringback_projection(samples: int, samplerate: int) -> tuple[np.ndarray, np.ndarray]:
+    t = np.arange(samples) / samplerate
+    basis = np.column_stack(tuple(
+        wave(2 * np.pi * hz * t) for hz in (440, 480) for wave in (np.cos, np.sin)
+    ))
+    return basis, np.linalg.pinv(basis)
+
+
+def is_ringback_frame(frame: np.ndarray, samplerate: int = _SAMPLE_RATE) -> bool:
+    """Recognize North American ringback from its two dominant tones."""
+    audio = np.asarray(frame, dtype=np.float64).reshape(-1)
+    if len(audio) < samplerate * 0.025:
+        return False
+    power = float(audio @ audio)
+    if power < len(audio) * 0.008**2:
+        return False
+    basis, project = _ringback_projection(len(audio), samplerate)
+    weights = project @ audio
+    lower = np.linalg.norm(weights[:2])
+    upper = np.linalg.norm(weights[2:])
+    residual = audio - basis @ weights
+    return min(lower, upper) >= max(lower, upper) * 0.30 and residual @ residual <= power * 0.25
 
 
 def chunk_reply(text: str) -> list[str]:

@@ -51,6 +51,18 @@ def test_speech_followed_by_silence_returns_segment():
     assert len(segment) > 0
 
 
+def test_short_pickup_pause_does_not_split_a_longer_caller_turn():
+    cfg = VADConfig(silence_trigger_frames=7, short_utterance_silence_frames=14)
+    vad = EnergyVAD(cfg)
+    caller = _speech(frames=8, cfg=cfg) + _silence(frames=10, cfg=cfg) + _speech(frames=30, cfg=cfg)
+    for frame in caller + _silence(frames=6, cfg=cfg):
+        assert vad.process_frame(frame) is None
+
+    segment = vad.process_frame(_silence(cfg=cfg)[0])
+    assert segment is not None
+    assert segment.size >= len(caller) * caller[0].size
+
+
 def test_calibrate_threshold_raises_threshold_above_silence():
     cfg = VADConfig()
     vad = EnergyVAD(cfg)

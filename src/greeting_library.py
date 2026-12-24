@@ -40,14 +40,11 @@ def spectral_fingerprint(audio: np.ndarray, samplerate: int = _SAMPLERATE) -> np
     hop = 256
     bands = 32
     window = np.hanning(frame).astype(np.float32)
-    specs: list[np.ndarray] = []
-    for start in range(0, samples.size - frame, hop):
-        chunk = samples[start : start + frame] * window
-        specs.append(np.abs(np.fft.rfft(chunk)))
-    if len(specs) < 8:
+    frames = np.lib.stride_tricks.sliding_window_view(samples[:-1], frame)[::hop]
+    if len(frames) < 8:
         return None
 
-    mean_mag = np.mean(np.stack(specs, axis=0), axis=0)
+    mean_mag = np.abs(np.fft.rfft(frames * window, axis=-1)).mean(axis=0)
     freqs = np.fft.rfftfreq(frame, 1.0 / float(samplerate))
     edges = np.geomspace(200.0, 3400.0, bands + 1)
     values: list[float] = []
@@ -72,6 +69,8 @@ class GreetingLibrary:
         self._load()
 
     def matches(self, audio: np.ndarray, samplerate: int = _SAMPLERATE) -> bool:
+        if not self._prints:
+            return False
         current = spectral_fingerprint(audio, samplerate)
         if current is None:
             return False

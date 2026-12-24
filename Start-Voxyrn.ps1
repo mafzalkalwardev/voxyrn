@@ -13,12 +13,18 @@ if (-not (Test-Path $Python)) {
     $Python = "python"
 }
 
+# One Chrome at a time may share the proven VB-CABLE pair on this host.
+if (-not $env:VOXYRN_SEQUENTIAL_AUDIO) {
+    $env:VOXYRN_SEQUENTIAL_AUDIO = "1"
+}
+
 $Url = "http://127.0.0.1:$Port/"
 
 Write-Host "Starting Voxyrn operator console..."
 Write-Host "Project: $Root"
 Write-Host "Backend: python -m src.web_app --port $Port"
 Write-Host "Open:    $Url"
+Write-Host "VOXYRN_SEQUENTIAL_AUDIO=$($env:VOXYRN_SEQUENTIAL_AUDIO)"
 
 # Free the port if a previous console is still bound.
 try {

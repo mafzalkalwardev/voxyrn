@@ -7,7 +7,7 @@ import sys
 import time
 from urllib.parse import urlparse
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -30,6 +30,9 @@ except ImportError:
     _USE_WDM = False
 
 from src.call_session import CallSession, CallState
+
+if TYPE_CHECKING:
+    from src.audio_capture import CallAnswerAudio
 
 BASE_DIR = runtime_base()
 GV_URL = "https://voice.google.com"
@@ -322,6 +325,70 @@ def _create_chrome_driver(options: Options) -> webdriver.Chrome:
     return webdriver.Chrome(options=options)
 
 
+_OPEN_ROUTED_MICROPHONE = r"""
+async function (media, open, expected, preferDefault, constraints) {
+    const audio = constraints.audio === true ? {} : {...constraints.audio};
+    delete audio.deviceId;
+    delete audio.groupId;
+    const normalize = label => label.trim().toLowerCase()
+        .replace(/^(default|communications)\s*-\s*/, '');
+    const matchesLabel = label => normalize(label || '') === expected;
+    const openChecked = async (deviceId) => {
+        const selected = deviceId ? {deviceId: {exact: deviceId}} : {};
+        const stream = await open({...constraints, audio: {...audio, ...selected}});
+        const track = stream.getAudioTracks()[0];
+        const usable = !!(track && track.readyState === 'live' && track.enabled && !track.muted);
+        if (usable && matchesLabel(track.label) &&
+                (!deviceId || track.getSettings().deviceId === deviceId)) {
+            return stream;
+        }
+        const detail = track
+            ? ('label=' + JSON.stringify(track.label) +
+               ' readyState=' + track.readyState +
+               ' enabled=' + track.enabled +
+               ' muted=' + track.muted)
+            : 'no-audio-track';
+        stream.getTracks().forEach(track => track.stop());
+        throw new Error('Chrome opened an unusable microphone (' + detail +
+            '); wanted ' + JSON.stringify(expected));
+    };
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const devices = await media.enumerateDevices();
+        const inputs = devices.filter(device => device.kind === 'audioinput');
+        if (!inputs.length) {
+            lastError = new DOMException(
+                'Chrome lists 0 audioinput devices in this session',
+                'NotFoundError',
+            );
+        } else {
+            const dedicated = inputs.filter(device =>
+                device.deviceId && !['default', 'communications'].includes(device.deviceId) &&
+                matchesLabel(device.label));
+            if (dedicated.length > 1)
+                throw new Error('Chrome lists more than one microphone named ' + expected);
+            const exact = dedicated[0]?.deviceId;
+            const candidates = preferDefault ? [null] : [];
+            if (exact) candidates.push(exact);
+            if (!candidates.length) {
+                lastError = new DOMException('Chrome could not find the assigned microphone ' + expected, 'NotFoundError');
+            }
+            for (const candidate of candidates) {
+                try {
+                    return await openChecked(candidate);
+                } catch (error) {
+                    if (['NotAllowedError', 'SecurityError'].includes(error.name)) throw error;
+                    lastError = error;
+                }
+            }
+        }
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)));
+    }
+    throw lastError;
+}
+"""
+
+
 class GoogleVoiceBrowser:
     def __init__(
         self,
@@ -330,12 +397,17 @@ class GoogleVoiceBrowser:
         avoid_page_reload: bool = True,
         pulse_sink: str = "",
         pulse_source: str = "",
+        prefer_default_microphone: bool | None = None,
+        use_browser_audio: bool = False,
     ):
         self.profile_dir = BASE_DIR / "chrome_profiles" / profile_name
         self.headless = headless
         self.avoid_page_reload = avoid_page_reload
         self.pulse_sink = pulse_sink
         self.pulse_source = pulse_source
+        self._mic_default_override = prefer_default_microphone
+        self.use_browser_audio = use_browser_audio
+        self.browser_audio = None
         self.driver: Optional[webdriver.Chrome] = None
         self.line_route = None
         self._line_session = None
@@ -350,13 +422,16 @@ class GoogleVoiceBrowser:
         from src.line_audio import set_profile_microphone
 
         self.line_route = account_route(self.profile_dir.name)
-        if self.line_route is not None:
+        if self.line_route is not None and not self.use_browser_audio:
             self._line_session = acquire_line_session()
         try:
-            if self.line_route is not None:
+            if self.line_route is not None and not self.use_browser_audio:
                 configure_mixer(self.line_route)
                 check_tone(self.line_route)
-                set_profile_microphone(self.line_route, self.profile_dir)
+                set_profile_microphone(
+                    self.line_route, self.profile_dir,
+                    use_windows_default=self._prefer_default_microphone(),
+                )
             self._launch_browser()
         except BaseException:
             self.close()
@@ -385,6 +460,8 @@ class GoogleVoiceBrowser:
         opts.add_argument("--disable-dev-shm-usage")
         opts.add_argument("--disable-background-networking")
         opts.add_argument("--disable-background-timer-throttling")
+        if self.use_browser_audio:
+            opts.add_argument("--disable-renderer-backgrounding")
         # Always grant the media permission UI (still uses real VB-CABLE devices).
         opts.add_argument("--use-fake-ui-for-media-stream")
         opts.add_argument("--autoplay-policy=no-user-gesture-required")
@@ -407,27 +484,37 @@ class GoogleVoiceBrowser:
         self.driver.execute_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
         )
-        if self.line_route is not None:
+        if self.use_browser_audio:
+            from src.browser_audio import install_browser_audio
+
+            install_browser_audio(self.driver, self.profile_dir.name)
+        elif self.line_route is not None:
             import json
 
-            label = json.dumps(self.line_route["capture_device"].casefold())
+            label = json.dumps(self.line_route["capture_device"].strip().casefold())
+            prefer_default = json.dumps(self._prefer_default_microphone())
             self.driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
                 "source": f"""
                     if (location.hostname === 'voice.google.com' && navigator.mediaDevices) {{
                         const media = navigator.mediaDevices;
-                        const original = media.getUserMedia.bind(media);
+                        // The caller capture loop records the Windows default speaker.
+                        for (const prototype of [HTMLMediaElement.prototype, window.AudioContext?.prototype]) {{
+                            if (typeof prototype?.setSinkId !== 'function') continue;
+                            const selectSink = prototype.setSinkId;
+                            prototype.setSinkId = function () {{ return selectSink.call(this, ''); }};
+                        }}
+                        const nativeGUM = media.getUserMedia.bind(media);
+                        const openRouted = {_OPEN_ROUTED_MICROPHONE};
                         media.getUserMedia = async constraints => {{
-                            if (!constraints?.audio) return original(constraints);
-                            const matches = (await media.enumerateDevices()).filter(device =>
-                                device.kind === 'audioinput' &&
-                                device.deviceId !== 'default' && device.deviceId !== 'communications' &&
-                                device.label.trim().toLowerCase() === {label});
-                            if (matches.length !== 1)
-                                throw new DOMException('Dedicated microphone unavailable', 'NotFoundError');
-                            const options = constraints.audio === true ? {{}} : constraints.audio;
-                            return original({{...constraints,
-                                audio: {{...options, deviceId: {{exact: matches[0].deviceId}}}}
-                            }});
+                            if (!constraints?.audio) return nativeGUM(constraints);
+                            try {{
+                                return await openRouted(
+                                    media, nativeGUM, {label}, {prefer_default}, constraints
+                                );
+                            }} catch (error) {{
+                                window.__voxyrnLastMicError = String(error && (error.message || error));
+                                throw error;
+                            }}
                         }};
                     }}
                 """,
@@ -442,11 +529,19 @@ class GoogleVoiceBrowser:
                 self.driver.get(GV_URL)
         except Exception as exc:
             logger.warning("Staged cookie import failed: %s", exc)
+        if self.use_browser_audio:
+            from src.browser_audio import BrowserAudio
+
+            self.browser_audio = BrowserAudio(self.driver, self.profile_dir.name)
         time.sleep(3)
 
     def close(self) -> None:
         try:
             self.stop_line_monitor()
+            browser_audio = getattr(self, "browser_audio", None)
+            if browser_audio is not None:
+                browser_audio.close()
+                self.browser_audio = None
             if self.driver:
                 self.driver.quit()
         except WebDriverException:
@@ -458,64 +553,142 @@ class GoogleVoiceBrowser:
                 handle.close()
                 self._line_session = None
 
+    def caller_process_capture(self) -> str:
+        """Return the Windows process-loopback hint for this Chrome instance."""
+        if self.driver is None:
+            raise RuntimeError("Chrome is unavailable for caller audio capture")
+        pid = self.driver.capabilities.get("goog:processID")
+        if not isinstance(pid, int) or pid <= 0:
+            raise RuntimeError("ChromeDriver did not expose its browser process ID")
+        return f"process:{pid}"
+
     def start_line_monitor(self) -> None:
         from src.line_audio import LineMicMonitor
 
         self.stop_line_monitor()
         self._line_monitor = LineMicMonitor(self.line_route)
 
-    def stop_line_monitor(self) -> None:
+    def stop_line_monitor(self) -> float | None:
         monitor = getattr(self, "_line_monitor", None)
         if monitor is not None:
             self._line_monitor = None
             try:
                 monitor.close()
+                return monitor.peak
             except Exception as exc:
                 logger.warning("Could not save the connected-call microphone peak: %s", exc)
+        return None
 
-    def verify_line_microphone(self) -> str:
-        """Open the same exact microphone Google Voice will use."""
+    def _prefer_default_microphone(self) -> bool:
+        override = getattr(self, "_mic_default_override", None)
+        if override is not None:
+            return override
+        return os.getenv("VOXYRN_SEQUENTIAL_AUDIO", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+
+    def verify_line_microphone(self, *, keep_open: bool = False) -> str:
+        """Open and verify a live, unmuted track using the same routing as a call.
+
+        Must run in the final ``voice.google.com`` tab immediately before Dial.
+        """
         route = self.line_route
         from src.line_audio import save_status
 
-        label = ""
+        browser_audio = getattr(self, "browser_audio", None)
+        if browser_audio is not None:
+            if not browser_audio.verify():
+                raise RuntimeError(f"{browser_audio.profile}: assigned Chrome microphone unavailable")
+            return f"Voxyrn {browser_audio.profile} Mic"
+
+        if not self.driver:
+            raise RuntimeError(f"{route['profile_name']}: browser unavailable for mic check")
         try:
-            result = self.driver.execute_async_script("""
-                const expected = arguments[0];
-                const done = arguments[arguments.length - 1];
-                (async () => {
-                    const media = navigator.mediaDevices;
-                    let devices = await media.enumerateDevices();
-                    if (!devices.some(device => device.kind === 'audioinput' && device.label)) {
-                        const probe = await media.getUserMedia({audio: true});
-                        probe.getTracks().forEach(track => track.stop());
-                        devices = await media.enumerateDevices();
-                    }
-                    const matches = devices.filter(device => device.kind === 'audioinput' &&
-                        !['default', 'communications'].includes(device.deviceId) &&
-                        device.label.trim().toLowerCase() === expected);
-                    if (matches.length !== 1)
-                        throw new Error('Expected one exact Chrome input for ' + expected);
-                    const id = matches[0].deviceId;
-                    const stream = await media.getUserMedia({audio: {deviceId: {exact: id}}});
-                    try {
-                        const track = stream.getAudioTracks()[0];
-                        if (track?.getSettings().deviceId !== id)
-                            throw new Error('Chrome opened an unexpected microphone device ID');
-                        done({label: track.label});
-                    } finally {
-                        stream.getTracks().forEach(track => track.stop());
-                    }
-                })().catch(error => done({error: String(error)}));
-            """, route["capture_device"].casefold())
-            label = result.get("label", "")
-            if label.strip().casefold() != route["capture_device"].casefold():
-                raise RuntimeError(result.get("error") or f"Chrome opened {label!r}")
-        except Exception as exc:
-            save_status(route, gum_label=label, error=str(exc))
-            raise RuntimeError(f"{route['profile_name']}: Chrome microphone check failed: {exc}") from exc
-        save_status(route, gum_label=label, error="")
-        return label
+            host = (urlparse(self.driver.current_url or "").hostname or "").lower()
+        except WebDriverException as exc:
+            raise RuntimeError(
+                f"{route['profile_name']}: Chrome microphone check failed: {exc}"
+            ) from exc
+        if host != "voice.google.com":
+            raise RuntimeError(
+                f"{route['profile_name']}: Chrome microphone check must run on "
+                f"voice.google.com (on {host or 'unknown'})"
+            )
+        last_error = ""
+        for attempt in range(1, 4):
+            try:
+                result = self.driver.execute_async_script("""
+                    const done = arguments[arguments.length - 1];
+                    const hold = arguments[0];
+                    (async () => {
+                        const media = navigator.mediaDevices;
+                        window.__voxyrnMicProbe?.getTracks().forEach(track => track.stop());
+                        window.__voxyrnMicProbe = null;
+                        let inputs = (await media.enumerateDevices())
+                            .filter(device => device.kind === 'audioinput');
+                        if (!inputs.length) {
+                            // Permission probe can populate labels/device lists.
+                            try {
+                                const probe = await media.getUserMedia({audio: true});
+                                probe.getTracks().forEach(track => track.stop());
+                                inputs = (await media.enumerateDevices())
+                                    .filter(device => device.kind === 'audioinput');
+                            } catch (error) {
+                                done({error: String(error), inputCount: 0});
+                                return;
+                            }
+                        }
+                        if (!inputs.length) {
+                            done({error: 'Chrome lists 0 audioinput devices in this session', inputCount: 0});
+                            return;
+                        }
+                        const stream = await media.getUserMedia({audio: true});
+                        try {
+                            const track = stream.getAudioTracks()[0];
+                            if (!track || track.readyState !== 'live' || !track.enabled || track.muted) {
+                                done({
+                                    error: 'Chrome mic track is not usable '
+                                        + JSON.stringify({
+                                            label: track && track.label,
+                                            readyState: track && track.readyState,
+                                            enabled: track && track.enabled,
+                                            muted: track && track.muted,
+                                        }),
+                                    inputCount: inputs.length,
+                                });
+                                return;
+                            }
+                            if (hold) window.__voxyrnMicProbe = stream;
+                            done({label: track.label, deviceId: track.getSettings().deviceId, inputCount: inputs.length});
+                        } finally {
+                            if (window.__voxyrnMicProbe !== stream) stream.getTracks().forEach(track => track.stop());
+                        }
+                    })().catch(error => done({error: String(error)}));
+                """, keep_open)
+                label = result.get("label", "")
+                expected = route["capture_device"].strip().casefold()
+                actual = re.sub(r"^(default|communications)\s*-\s*", "", label.strip().casefold())
+                if result.get("error") or actual != expected:
+                    raise RuntimeError(result.get("error") or f"Chrome opened {label!r}")
+                if not self._prefer_default_microphone() and result.get("deviceId") in {
+                    None, "", "default", "communications",
+                }:
+                    raise RuntimeError(f"Chrome did not explicitly select the assigned microphone {label!r}")
+                save_status(route, gum_label=label, error="")
+                return label
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning(
+                    "%s: Chrome microphone check attempt %d/3 failed: %s",
+                    route["profile_name"],
+                    attempt,
+                    exc,
+                )
+                time.sleep(0.8 * attempt)
+        save_status(route, gum_label="", error=last_error)
+        raise RuntimeError(
+            f"{route['profile_name']}: Chrome microphone check failed: {last_error}"
+        )
 
     def selftest_selectors(self) -> dict:
         """Open Voice and report which selector groups still match — no dialing."""
@@ -612,11 +785,13 @@ class GoogleVoiceBrowser:
             return "browser_unavailable"
         if email and password:
             try:
-                self.driver.get("https://accounts.google.com/AccountChooser?continue=https://voice.google.com/")
+                self.driver.get(
+                    "https://accounts.google.com/AccountChooser"
+                    "?continue=https%3A%2F%2Fvoice.google.com%2Fu%2F0%2Fcalls"
+                )
                 deadline = time.time() + timeout
                 email_sent = False
                 password_sent = False
-                verification_logged = False
                 while time.time() < deadline:
                     if self.is_logged_in():
                         from src.gv_accounts import mark_session_ready
@@ -633,6 +808,21 @@ class GoogleVoiceBrowser:
                         )
                         return "verification_required"
                     on_password = "/challenge/pwd" in (urlparse(url).path or "").lower()
+                    # Account chooser: click the matching saved account tile when present.
+                    if not email_sent and not on_password and "accountchooser" in (url or "").lower():
+                        try:
+                            tiles = self.driver.find_elements(
+                                By.CSS_SELECTOR,
+                                f"[data-email='{email}'], [data-identifier='{email}']",
+                            )
+                            for tile in tiles:
+                                if tile.is_displayed():
+                                    tile.click()
+                                    email_sent = True
+                                    time.sleep(2)
+                                    break
+                        except WebDriverException:
+                            pass
                     if not email_sent and not on_password:
                         visible = self._first_of(_EMAIL_SELECTORS)
                         if visible:
@@ -650,6 +840,14 @@ class GoogleVoiceBrowser:
                         password_sent = True
                         time.sleep(3)
                         continue
+                    # Already past password: wait for Voice, or try direct calls URL.
+                    if password_sent or email_sent:
+                        host = (urlparse(url).hostname or "").lower()
+                        if host in {"voice.google.com", "workspace.google.com"} and not self.is_logged_in():
+                            try:
+                                self.driver.get("https://voice.google.com/u/0/calls")
+                            except WebDriverException:
+                                pass
                     time.sleep(1)
             except WebDriverException as exc:
                 logger.error("Automatic Google sign-in failed: %s", exc)
@@ -1127,12 +1325,11 @@ class GoogleVoiceBrowser:
             logger.warning("Could not open Google Voice Calls page for %s", phone)
             return False
 
-        if getattr(self, "line_route", None) is not None:
+        if getattr(self, "line_route", None) is not None and not getattr(self, "use_browser_audio", False):
             from src.line_audio import check_tone
 
             self.stop_line_monitor()
             check_tone(self.line_route)
-            self.verify_line_microphone()
 
         # Google Voice can keep the keypad open between sessions. If the
         # number input is already visible, start there.
@@ -1202,6 +1399,11 @@ class GoogleVoiceBrowser:
         except WebDriverException as exc:
             logger.debug("Could not verify typed Google Voice number: %s", exc)
 
+        # Final mic check in the dial tab immediately before Dial — after any
+        # Calls reload / dialpad reopen that would invalidate an earlier probe.
+        if getattr(self, "line_route", None) is not None:
+            self.verify_line_microphone()
+
         # Click call button
         called = self._click_call_start_button(timeout=8)
         if called:
@@ -1224,7 +1426,21 @@ class GoogleVoiceBrowser:
                 body = ""
             body_l = body.lower()
             if "working microphone" in body_l:
-                logger.warning("Google Voice blocked dial for %s: no working microphone", phone)
+                voice_mic_error = ""
+                try:
+                    voice_mic_error = str(
+                        self.driver.execute_script(
+                            "return window.__voxyrnLastMicError || '';"
+                        )
+                        or ""
+                    )
+                except WebDriverException:
+                    voice_mic_error = ""
+                logger.warning(
+                    "Google Voice blocked dial for %s: no working microphone%s",
+                    phone,
+                    f" (Voice getUserMedia: {voice_mic_error})" if voice_mic_error else "",
+                )
                 try:
                     close_btns = self.driver.find_elements(
                         By.CSS_SELECTOR, "button"
@@ -1261,6 +1477,7 @@ class GoogleVoiceBrowser:
         min_ring_seconds: float = MIN_RING_SECONDS_DEFAULT,
         max_ring_seconds: float = MAX_RING_SECONDS_DEFAULT,
         voicemail_detect_seconds: float = VOICEMAIL_DETECT_SECONDS_DEFAULT,
+        answer_audio: CallAnswerAudio | None = None,
     ) -> CallState:
         """Call-state machine gate to avoid hanging up before pickup.
 
@@ -1318,6 +1535,8 @@ class GoogleVoiceBrowser:
             if timer_present and timer_evidence is None:
                 timer_evidence = "call timer visible"
             ctrl_present, ctrl_labels = self._answered_controls_present()
+            caller_audio = answer_audio.answered() if answer_audio is not None else False
+            ringback = bool(answer_audio is not None and answer_audio.ringback_heard and not caller_audio)
             voicemail_cue = self._voicemail_cue_present()
             voicemail_page = self._page_contains_voicemail()
             ended_banner = self._any_present("call_ended_banner")
@@ -1327,7 +1546,7 @@ class GoogleVoiceBrowser:
                 logger.info(
                     "CALL_STATE poll state=%s elapsed_ring=%.1fs min_ring=%.1fs max_ring=%.1fs "
                     "timer=%s controls=%s call_active=%s ended_banner=%s voicemail_dom=%s "
-                    "voicemail_page=%s audio_classifier=%s",
+                    "voicemail_page=%s caller_audio=%s ringback=%s",
                     session.state.value,
                     elapsed,
                     float(min_ring_seconds),
@@ -1338,7 +1557,8 @@ class GoogleVoiceBrowser:
                     ended_banner,
                     voicemail_cue,
                     voicemail_page,
-                    "not_available_in_dom_detector",
+                    caller_audio,
+                    ringback,
                 )
                 next_poll_log_ts = now + max(2.0, float(poll_interval))
 
@@ -1346,7 +1566,7 @@ class GoogleVoiceBrowser:
                 # Still ringing. Only declare ANSWERED after min_ring_seconds.
                 answered_gate = elapsed >= float(min_ring_seconds)
 
-                if answered_gate and timer_present:
+                if answered_gate and timer_present and not ringback:
                     logger.info("ANSWERED: call timer detected after %.1fs: %s", elapsed, timer_evidence)
                     answered_ts = now
                     answered_in_this_detect_call = True
@@ -1354,11 +1574,13 @@ class GoogleVoiceBrowser:
 
                 elif answered_gate and ctrl_present:
                     ctrl_consecutive += 1
-                    if ctrl_consecutive >= ctrl_confirm_polls:
+                    if ctrl_consecutive >= ctrl_confirm_polls and (answer_audio is None or caller_audio):
                         reason = (
                             f"answered controls stable ({ctrl_consecutive}× polls): "
                             + ", ".join(ctrl_labels[:4])
                         )
+                        if caller_audio:
+                            reason += " with caller audio"
                         logger.info("ANSWERED: %s", reason)
                         answered_ts = now
                         answered_in_this_detect_call = True
@@ -1424,6 +1646,8 @@ class GoogleVoiceBrowser:
                     float(voicemail_detect_seconds),
                     POST_CONNECT_VOICEMAIL_SCAN_CAP_SECONDS,
                 )
+                if caller_audio:
+                    dom_scan_window = 0.0
                 if since_answer <= dom_scan_window:
                     if voicemail_cue or voicemail_page:
                         session.transition(CallState.VOICEMAIL, "voicemail detected shortly after ANSWERED")
@@ -1642,15 +1866,9 @@ class GoogleVoiceBrowser:
         if not self._focus_driver():
             return False
 
-        wait = WebDriverWait(self.driver, 8)
-        for sel in _SEL["hangup_button"]:
-            try:
-                btn = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, sel)))
-                _js_click(self.driver, btn)
-                time.sleep(1)
-                return True
-            except (TimeoutException, WebDriverException):
-                continue
+        if self._click_first("hangup_button", timeout=8):
+            time.sleep(1)
+            return True
 
         try:
             self.driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)

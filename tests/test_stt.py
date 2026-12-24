@@ -5,6 +5,24 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 
+def test_zipformer_creates_a_distinct_stream_for_every_turn():
+    from src.stt import create_local_stt
+
+    recognizer = MagicMock()
+    first, second = MagicMock(), MagicMock()
+    first.result.text = "FIRST CALL"
+    second.result.text = "SECOND CALL"
+    recognizer.create_stream.side_effect = [first, second]
+    audio = np.ones(16000, dtype=np.float32) * 0.1
+    with patch("src.stt._load_zipformer", return_value=recognizer):
+        stt = create_local_stt("zipformer-small-en")
+        stt.warm()
+        assert stt.transcribe(audio) == "first call"
+        assert stt.transcribe(audio) == "second call"
+
+    assert [call.args[0] for call in recognizer.decode_stream.call_args_list] == [first, second]
+
+
 @pytest.fixture
 def mock_groq():
     with patch("src.stt.Groq") as MockGroq:

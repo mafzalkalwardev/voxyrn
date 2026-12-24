@@ -397,6 +397,25 @@ def tokens_match(expected: str, provided: str) -> bool:
         return False
 
 
+def _loopback_request(request) -> bool:
+    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
+        return False
+    host = request.client.host if request.client else ""
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def login_required() -> bool:
+    raw = os.getenv("VOXYRN_REQUIRE_LOGIN", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def local_open_console(request) -> bool:
+    """Skip the operator login page on this machine while working locally."""
+    if _server_mode() or login_required():
+        return False
+    return _loopback_request(request)
+
+
 def setup_allowed(request) -> bool:
     """Local first-run admin form. Never available behind the public proxy."""
     if admin_exists():
@@ -405,10 +424,26 @@ def setup_allowed(request) -> bool:
         return False
     if _server_mode():
         return False
-    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
-        return False
-    host = request.client.host if request.client else ""
-    return host in {"127.0.0.1", "::1", "localhost"}
+    return _loopback_request(request)
+
+
+def ensure_local_console_user() -> Optional[dict]:
+    """Return an active local operator, creating a loopback admin if needed."""
+    boot = ensure_bootstrap_admin()
+    if boot and boot.get("status") == "active":
+        return boot
+    with _LOCK:
+        users = [_public(row) for row in _read_users()]
+    for row in users:
+        if row.get("role") == "admin" and row.get("status") == "active":
+            return row
+    for row in users:
+        if row.get("status") == "active":
+            return row
+    try:
+        return create_user("local", secrets.token_urlsafe(18), role="admin")
+    except ValueError:
+        return public_user("local")
 
 
 def safe_next(value: str) -> str:

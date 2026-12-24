@@ -357,10 +357,32 @@ def build_dynamic_system_prompt(
     company_context: str,
     contact_name: str,
     state: DispatcherConversationState,
+    compact: bool = False,
+    latest_utterance: str = "",
 ) -> str:
     state_lines = state.summary_lines()
     state_summary = "\n".join(state_lines) if state_lines else "- no confirmed carrier details yet"
     style = state.carrier_style or "unknown"
+    if compact:
+        freight_details = ""
+        if _campaign_is_freight(company_name, company_context):
+            knowledge = [SERVICES_MAIN, PACKET_EXPLAIN, *COMPLIANCE_RULES]
+            lower = latest_utterance.casefold()
+            if re.search(r"\b(market|rpm|diesel|fuel|rates|per mile)\b", lower):
+                if re.search(r"\b(diesel|fuel)\b", lower):
+                    knowledge.extend(FUEL_COST_KNOWLEDGE)
+                else:
+                    knowledge.extend(RATE_BENCHMARKS)
+            if re.search(r"\b(factoring|payment|quick pay)\b", lower):
+                knowledge.extend(PAYMENT_FACTORING_KNOWLEDGE)
+            freight_details = "\n" + "\n".join(knowledge)
+        return f"""Speak as {agent_name} from {company_name}. Website: {company_website}. Callback: {callback_number}.
+Contact: {contact_name or 'unknown'}. Their style: {style}.
+Company context: {company_context or 'Dedicated freight dispatch for owner-operators and small carriers.'}
+Confirmed details:
+{state_summary}
+Answer the last thing they said in one or two natural phone sentences. Ask at most one question and skip details they already gave. Match their pace, acknowledge objections, and qualify fit. When they agree, confirm the next step and get the best email for the packet on this call. Keep listening until they end the call or ask for removal. Respect requests to stop. Never invent company facts, available loads, rates or guarantees. Output only the words to speak aloud.{freight_details}
+"""
     return f"""You are {agent_name}, a human-sounding outbound sales agent at {company_name}.
 
 Company: {company_name}

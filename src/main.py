@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from selenium.common.exceptions import WebDriverException
@@ -28,12 +29,31 @@ from src.audio_routing import safe_capture_hint
 from src.live_call_status import clear_live_call, publish_live_call
 
 BASE_DIR = runtime_base()
+# Shared VB-CABLE routes on this host require one Chrome at a time.
+os.environ.setdefault("VOXYRN_SEQUENTIAL_AUDIO", "1")
 
 
 def _resolve_headless(args: argparse.Namespace, cfg: Config) -> bool:
     if args.headless is None:
         return bool(getattr(cfg, "chrome_headless", True))
     return bool(args.headless)
+
+
+def _use_browser_audio(args: argparse.Namespace, line_route: dict | None) -> bool:
+    requested = getattr(args, "browser_audio", None)
+    if not args.realtime or line_route is None or getattr(args, "dry_run", False):
+        if requested:
+            raise SystemExit("Browser audio requires a numbered Google Voice profile in realtime mode")
+        return False
+    if requested is not None:
+        return requested
+    from src.session_audio import current_session_name
+
+    return sys.platform == "win32" and current_session_name().casefold().startswith("rdp-")
+
+
+def _browser_audio_bridge(browser):
+    return browser.browser_audio if getattr(browser, "use_browser_audio", False) is True else None
 
 
 def _prepare_live_call_audio(
@@ -106,6 +126,14 @@ def _parse_args() -> argparse.Namespace:
                       help="Use realtime conversation loop (default)")
     mode.add_argument("--static-playback", dest="realtime", action="store_false",
                       help="Use pregenerated WAV playback instead of realtime conversation")
+    p.add_argument(
+        "--browser-audio", action=argparse.BooleanOptionalAction, default=None,
+        help="Use the Chrome-local microphone and caller stream for realtime calling over RDP",
+    )
+    p.add_argument(
+        "--browser-profiles", nargs="+", default=[],
+        help="Run one independent browser-audio line per named Google Voice profile",
+    )
     p.add_argument("--capture-device", default=None,
                    help="Audio capture device hint for realtime mode (default from config)")
     p.add_argument("--tts-voice", default=None,
@@ -297,6 +325,7 @@ def _run_call(
     voicemail_greeting_frames_required: int = 6,
     screening_purpose_text: str = "",
     groq_max_retries_per_minute: int = 60,
+    isolated_diagnostics: bool = False,
 ) -> str | None:
     phone = contact["phone"]
     name = contact["name"]
@@ -411,6 +440,59 @@ def _run_call(
         return None
 
     # ---- Dial ----
+    line_route = getattr(browser, "line_route", None)
+    bridge = _browser_audio_bridge(browser)
+    from src.audio_capture import AudioCapture, CallAnswerAudio
+
+    capture_factory = bridge.capture if bridge is not None else AudioCapture
+    if bridge is not None:
+        capture_device = f"browser:{bridge.profile}"
+        logger.info("Chrome microphone ready before dial: %s", browser.verify_line_microphone())
+    elif isinstance(line_route, dict):
+        from src.audio_setup import verify_caller_capture
+
+        logger.info("Caller capture ready before dial: %s", verify_caller_capture(capture_device, line_route))
+
+    shared_tts = None
+    shared_stt = None
+    if realtime and loopback_device_index is not None:
+        from src.realtime_tts import RealtimeTTS, validate_tts_output_device
+
+        if bridge is None:
+            validate_tts_output_device(loopback_device_index)
+        shared_tts = RealtimeTTS(
+            device_index=loopback_device_index,
+            pulse_sink=loopback_device,
+            engine=tts_engine,
+            voice=tts_voice,
+            piper_model_path=piper_model_path,
+            piper_length_scale=piper_length_scale,
+            piper_noise_scale=piper_noise_scale,
+            piper_noise_w_scale=piper_noise_w_scale,
+            use_cache=tts_warmup,
+            allow_sapi_fallback=tts_allow_sapi_fallback,
+            audio_output=bridge.play if bridge is not None else None,
+        )
+        if opening_line and tts_warmup:
+            shared_tts.prewarm_line(opening_line)
+        realtime_config = Config()
+        if realtime_config.stt_backend == "local":
+            from src.stt import create_local_stt
+
+            shared_stt = create_local_stt(
+                model_size=realtime_config.stt_realtime_model,
+                retry_count=stt_retry_count,
+                use_stt_context=use_stt_context,
+            )
+            shared_stt.warm()
+        if realtime_config.llm_backend == "local" and not os.getenv("LLAMA_SERVER_URL", "").strip():
+            from src.local_llm import get_llama
+
+            try:
+                get_llama()
+            except Exception as exc:
+                logger.warning("[%d] Could not warm local reply model: %s", index, exc)
+
     logger.info("[%d] Dialing %s...", index, phone)
     session.transition(CallState.DIALING)
     publish_live_call(
@@ -421,7 +503,32 @@ def _run_call(
         index=index,
         message=f"Dialing {phone}",
     )
-    dialed = browser.dial_number(phone, connect_timeout=call_timeout)
+    capture_context = (
+        CallAnswerAudio(capture_device, capture_factory=capture_factory)
+        if isinstance(line_route, dict) or bridge is not None else nullcontext()
+    )
+    with capture_context as answer_audio:
+        dialed = browser.dial_number(phone, connect_timeout=call_timeout)
+        if dialed:
+            publish_live_call(
+                phase="ringing",
+                phone=phone,
+                name=name,
+                state="RINGING",
+                index=index,
+                message=f"Ringing {phone}",
+            )
+            final_state = browser.detect_call_state(
+                session,
+                timeout=float(call_timeout),
+                poll_interval=0.5,
+                ctrl_confirm_polls=answer_confirm_polls,
+                min_ring_seconds=min_ring_seconds,
+                max_ring_seconds=max_ring_seconds,
+                voicemail_detect_seconds=voicemail_detect_seconds,
+                answer_audio=answer_audio,
+            )
+    initial_caller_frames = answer_audio.initial_frames() if dialed and answer_audio else ()
     if not dialed:
         session.transition(CallState.FAILED, "dial_number returned False")
         session.outcome = "DIAL_FAILED"
@@ -440,35 +547,15 @@ def _run_call(
         )
         return phone
 
-    publish_live_call(
-        phase="ringing",
-        phone=phone,
-        name=name,
-        state="RINGING",
-        index=index,
-        message=f"Ringing {phone}",
-    )
-
-    # ---- Poll for ANSWERED or VOICEMAIL ----
-    # Google Voice shows a hangup button while an outbound call is only ringing,
-    # so this wait must use real answer evidence and the shorter answer timeout.
-    final_state = browser.detect_call_state(
-        session,
-        timeout=float(call_timeout),
-        poll_interval=0.5,
-        ctrl_confirm_polls=answer_confirm_polls,
-        min_ring_seconds=min_ring_seconds,
-        max_ring_seconds=max_ring_seconds,
-        voicemail_detect_seconds=voicemail_detect_seconds,
-    )
-
     if final_state == CallState.CONNECTED:
-        if getattr(browser, "line_route", None) is not None:
+        if getattr(browser, "line_route", None) is not None and bridge is None:
             try:
                 browser.start_line_monitor()
             except Exception:
                 browser.hangup_call()
                 raise
+            browser.unmute_call_microphone()
+        elif bridge is not None:
             browser.unmute_call_microphone()
         publish_live_call(
             phase="connected",
@@ -480,34 +567,12 @@ def _run_call(
         )
         if realtime and loopback_device_index is not None:
             logger.info("[%d] Call connected — starting realtime conversation loop", index)
-            from src.opening_pool import pick_opening
-            from src.realtime_tts import RealtimeTTS, validate_tts_output_device
             from src.voicemail_detector import campaign_reason
 
             screening_reason = campaign_reason(company_context, screening_purpose_text)
 
-            opening_line = pick_opening(
-                phone,
-                agent_name,
-                company_name,
-                llm_line=opening_line,
-            )
-            shared_tts = None
             screening_spoken = False
             try:
-                validate_tts_output_device(loopback_device_index)
-                shared_tts = RealtimeTTS(
-                    device_index=loopback_device_index,
-                    pulse_sink=loopback_device,
-                    engine=tts_engine,
-                    voice=tts_voice,
-                    piper_model_path=piper_model_path,
-                    piper_length_scale=piper_length_scale,
-                    piper_noise_scale=piper_noise_scale,
-                    piper_noise_w_scale=piper_noise_w_scale,
-                    use_cache=tts_warmup,
-                    allow_sapi_fallback=tts_allow_sapi_fallback,
-                )
                 if loopback_device_index is not None:
                     screening_spoken = _handle_call_screening(
                         browser,
@@ -516,6 +581,7 @@ def _run_call(
                         company_name,
                         screening_reason,
                         logger,
+                        loopback_device=loopback_device,
                         tts_voice=tts_voice,
                         tts_engine=tts_engine,
                         piper_model_path=piper_model_path,
@@ -525,11 +591,8 @@ def _run_call(
                         tts=shared_tts,
                         allow_sapi_fallback=tts_allow_sapi_fallback,
                     )
-                if opening_line:
-                    shared_tts.prewarm_line(opening_line)
             except Exception as exc:
-                logger.warning("[%d] Shared RealtimeTTS setup failed: %s", index, exc)
-                shared_tts = None
+                logger.warning("[%d] Call screening check failed: %s", index, exc)
             _run_realtime_loop(
                 session=session,
                 contact_name=name,
@@ -577,6 +640,9 @@ def _run_call(
                 voicemail_greeting_frames_required=voicemail_greeting_frames_required,
                 groq_max_retries_per_minute=groq_max_retries_per_minute,
                 shared_tts=shared_tts,
+                shared_stt=shared_stt,
+                initial_caller_frames=initial_caller_frames,
+                isolated_diagnostics=isolated_diagnostics,
                 tts_allow_sapi_fallback=tts_allow_sapi_fallback,
                 screening_purpose=screening_reason,
                 screening_already_spoken=screening_spoken,
@@ -612,8 +678,7 @@ def _run_call(
                     loopback_device,
                     loopback_available,
                     logger,
-                    max_wait=1.2,
-                    ready_after=0.0,
+                    capture_device=capture_device,
                 )
             elif followup_state == CallState.CONNECTED:
                 logger.info("[%d] Call still active after playback - hanging up", index)
@@ -639,8 +704,7 @@ def _run_call(
             loopback_device,
             loopback_available,
             logger,
-            max_wait=1.2,
-            ready_after=0.0,
+            capture_device=capture_device,
         )
 
     elif final_state in (CallState.ENDED, CallState.FAILED):
@@ -650,7 +714,7 @@ def _run_call(
 
     if getattr(browser, "line_route", None) is not None:
         browser.stop_line_monitor()
-    if session.outcome not in {"no_answer", "voicemail"}:
+    if session.outcome not in {"no_answer", "voicemail", "voicemail_failed"}:
         session.outcome = session.state.value
     call_logger.log_session(session)
     outcome_label = (session.outcome or session.state.value or "ended").strip()
@@ -818,7 +882,7 @@ def _reuse_or_render_voicemail(
 ) -> None:
     digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
     cached = cache_dir / f"_drop_{digest}.wav"
-    if cached.is_file() and cached.stat().st_size > 1000:
+    if _has_audio_signal(cached):
         shutil.copyfile(cached, dest)
         logger.info("[%d] Reused cached voicemail drop", index)
         return
@@ -841,7 +905,9 @@ def _reuse_or_render_voicemail(
             raise
         logger.warning("[%d] Voicemail voice failed (%s); using SAPI fallback", index, exc)
         save_text_to_speech(text, dest)
-    if dest.is_file() and dest.stat().st_size > 1000:
+    if not _has_audio_signal(dest):
+        raise RuntimeError("Voicemail synthesis produced no audible audio")
+    if dest.stat().st_size > 1000:
         shutil.copyfile(dest, cached)
 
 
@@ -863,6 +929,7 @@ def _handle_call_screening(
     company_name: str,
     purpose: str,
     logger: logging.Logger,
+    loopback_device: str = "",
     tts_voice: str = "en-US-GuyNeural",
     tts_engine: str = "edge",
     piper_model_path: str = "models/piper/en_US-lessac-medium.onnx",
@@ -913,23 +980,71 @@ def _deliver_voicemail_and_hangup(
     loopback_available: bool,
     logger: logging.Logger,
     *,
-    max_wait: float = 1.2,
-    ready_after: float = 0.0,
+    capture_device: str = "default",
+    max_wait: float = 20.0,
 ) -> bool:
-    session.outcome = "voicemail"
-    browser.wait_for_voicemail_ready(max_wait=max_wait, min_ready_after=ready_after)
-    if not _play_audio(voicemail_path, loopback_device, loopback_available, logger):
-        if not session.is_terminal():
-            session.transition(CallState.FAILED, "voicemail audio playback failed")
-        session.outcome = "voicemail"
+    delivered = False
+    failure = "voicemail audio playback failed"
+    bridge = _browser_audio_bridge(browser)
+    try:
+        if not session.voicemail_beep_heard:
+            from src.audio_capture import AudioCapture
+            from src.voicemail_detector import wait_for_audio_beep
+
+            capture_factory = bridge.capture if bridge is not None else AudioCapture
+            capture = capture_factory(device_name_hint=capture_device)
+            try:
+                capture.start()
+                if not capture.wait_ready(timeout=5.0):
+                    failure = f"mailbox audio capture unavailable: {capture.last_error or 'stream did not open'}"
+                    return False
+                session.voicemail_beep_heard = wait_for_audio_beep(capture, timeout=max_wait)
+            finally:
+                capture.stop()
+        if not session.voicemail_beep_heard:
+            failure = "mailbox recording beep was not detected"
+            return False
+        if not browser.is_call_active():
+            failure = "mailbox disconnected before playback"
+            return False
+        managed_mic = getattr(browser, "line_route", None)
+        if isinstance(managed_mic, dict) and bridge is None:
+            browser.start_line_monitor()
+        browser.unmute_call_microphone()
+        if bridge is not None:
+            import soundfile as sf
+
+            if _has_audio_signal(voicemail_path) and browser.verify_line_microphone():
+                samples, rate = sf.read(str(voicemail_path), dtype="float32")
+                if samples.ndim > 1:
+                    samples = samples.mean(axis=1)
+                bridge.play(samples, rate, threading.Event())
+                delivered = True
+        else:
+            delivered = _play_audio(voicemail_path, loopback_device, loopback_available, logger)
+        if delivered:
+            time.sleep(0.5)
+        if isinstance(managed_mic, dict) and bridge is None:
+            peak = browser.stop_line_monitor()
+            if delivered and (peak is None or not peak >= 0.05):
+                failure = "voicemail playback produced no verified signal on the Chrome microphone"
+                delivered = False
+        return delivered
+    except Exception as exc:
+        delivered = False
+        failure = f"voicemail delivery failed: {exc}"
         return False
-    time.sleep(0.35)
-    if browser.is_call_active():
-        browser.hangup_call()
-    if not session.is_terminal():
-        session.transition(CallState.ENDED, "hung up after voicemail playback")
-    session.outcome = "voicemail"
-    return True
+    finally:
+        if browser.is_call_active():
+            browser.hangup_call()
+        session.outcome = "voicemail" if delivered else "voicemail_failed"
+        if not delivered:
+            logger.warning("Voicemail skipped: %s", failure)
+        if not session.is_terminal():
+            session.transition(
+                CallState.ENDED if delivered else CallState.FAILED,
+                "hung up after voicemail playback" if delivered else failure,
+            )
 
 
 def _generate_realtime_opening_line(
@@ -946,6 +1061,11 @@ def _generate_realtime_opening_line(
     index: int,
 ) -> str:
     """Prepare the first spoken line before dialing so pickup is not silent."""
+    from src.opening_pool import pick_opening
+
+    backend = Config().llm_backend
+    if backend == "local":
+        return pick_opening(phone, agent_name, company_name)
     fallback = _fallback_opening_line(agent_name, company_name)
     try:
         from src.conversation_agent import ConversationAgent
@@ -961,13 +1081,12 @@ def _generate_realtime_opening_line(
             callback_number=callback_number,
             contact_name=contact_name,
             contact_phone=phone,
+            backend=backend,
         )
         line = agent.opening_line()
     except Exception as exc:
         logger.error("[%d] Opening line generation failed: %s", index, exc)
         line = ""
-
-    from src.opening_pool import pick_opening
 
     line = pick_opening(
         phone,
@@ -1032,6 +1151,9 @@ def _run_realtime_loop(
     voicemail_max_wait_seconds: float = 8.0,
     voicemail_play_after_seconds: float = 4.0,
     shared_tts: object | None = None,
+    shared_stt: object | None = None,
+    initial_caller_frames: tuple = (),
+    isolated_diagnostics: bool = False,
     tts_allow_sapi_fallback: bool = False,
     screening_purpose: str = "",
     screening_already_spoken: bool = False,
@@ -1053,8 +1175,13 @@ def _run_realtime_loop(
     session.recording_path = recording_path
 
     try:
-        validate_tts_output_device(loopback_device_index)
-        logger.info("Realtime selected output device: %s", describe_audio_device(loopback_device_index))
+        cfg = Config()
+        bridge = _browser_audio_bridge(browser)
+        if bridge is None:
+            validate_tts_output_device(loopback_device_index)
+        logger.info("Realtime selected output device: %s", (
+            "Chrome virtual microphone" if bridge is not None else describe_audio_device(loopback_device_index)
+        ))
         logger.info("Realtime selected capture device: CAPTURE_DEVICE='%s'", capture_device)
         if shared_tts is not None:
             tts = shared_tts
@@ -1070,6 +1197,7 @@ def _run_realtime_loop(
                 piper_noise_w_scale=piper_noise_w_scale,
                 use_cache=tts_warmup,
                 allow_sapi_fallback=tts_allow_sapi_fallback,
+                audio_output=bridge.play if bridge is not None else None,
             )
             if opening_line and hasattr(tts, "prewarm_line"):
                 tts.prewarm_line(opening_line)  # type: ignore[attr-defined]
@@ -1084,12 +1212,14 @@ def _run_realtime_loop(
             contact_name=contact_name,
             contact_phone=session.phone,
             rate_limit_per_minute=groq_max_retries_per_minute,
-            backend=os.getenv("LLM_BACKEND", "groq"),
+            backend=cfg.llm_backend,
         )
-        if os.getenv("STT_BACKEND", "groq").strip().lower() == "local":
-            from src.stt import LocalWhisperSTT
-            stt = LocalWhisperSTT(
-                model_size=os.getenv("STT_LOCAL_MODEL", "base"),
+        if shared_stt is not None:
+            stt = shared_stt
+        elif cfg.stt_backend == "local":
+            from src.stt import create_local_stt
+            stt = create_local_stt(
+                model_size=cfg.stt_realtime_model,
                 model_dir=os.getenv("STT_MODEL_DIR", "models/stt"),
                 retry_count=stt_retry_count,
                 use_stt_context=use_stt_context,
@@ -1105,15 +1235,19 @@ def _run_realtime_loop(
             speech_threshold=vad_threshold,
             silence_trigger_frames=vad_silence_frames,
             speech_trigger_frames=vad_speech_frames,
+            short_utterance_silence_frames=14,
         )
         loop = ConversationLoop(
             capture_device_hint=capture_device,
+            capture_factory=bridge.capture if bridge is not None else None,
+            initial_caller_frames=initial_caller_frames,
             tts=tts,
             agent=agent,
             stt=stt,
             vad_config=vad_cfg,
             transcript_path=transcript_path,
             recording_path=recording_path,
+            diagnostics_path=transcript_path.with_suffix(".diagnostics.json") if isolated_diagnostics else None,
             answered_speak_delay=answered_speak_delay,
             wait_for_human_audio=wait_for_human_audio,
             human_audio_timeout=human_audio_timeout,
@@ -1147,7 +1281,6 @@ def _run_realtime_loop(
     )
     monitor.start()
     try:
-        time.sleep(0.2)
         loop.run(session=session, opening_line=opening_line, auto_opening=True)
     except Exception as exc:
         logger.error("Realtime loop error: %s", exc)
@@ -1173,12 +1306,15 @@ def _run_realtime_loop(
                 loopback_device,
                 loopback_available,
                 logger,
-                max_wait=1.2,
-                ready_after=0.0,
+                capture_device=capture_device,
             )
             return
         if session.outcome == "no_answer":
             logger.info("Silent answer; hanging up without a pitch")
+            if browser.is_call_active():
+                browser.hangup_call()
+            return
+        if session.state == CallState.FAILED:
             if browser.is_call_active():
                 browser.hangup_call()
             return
@@ -1249,12 +1385,27 @@ def _monitor_live_call(
         time.sleep(1.0)
 
 
+def _has_audio_signal(path: Path) -> bool:
+    """Reject missing, unreadable, and effectively silent generated audio."""
+    import numpy as np
+    import soundfile as sf
+
+    try:
+        samples, _ = sf.read(str(path), dtype="float32")
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return bool(samples.size and np.isfinite(samples).all() and np.max(np.abs(samples)) >= 0.001)
+
+
 def _play_audio(
     path: Path,
     device_hint: str,
     loopback_available: bool,
     logger: logging.Logger,
 ) -> bool:
+    if not _has_audio_signal(path):
+        logger.error("Audio playback skipped because the WAV has no usable signal: %s", path)
+        return False
     if loopback_available:
         try:
             duration = play_wav_loopback(path, device_hint=device_hint, fallback_to_default=False)
@@ -1457,7 +1608,11 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     print(f"\n  Target number: {phone}\n")
     print("Running preflight checks first...\n")
     line_route = account_route(args.profile or cfg.profile_name)
-    if line_route is None:
+    use_browser_audio = _use_browser_audio(args, line_route)
+    if use_browser_audio:
+        print("[INFO] Chrome-local audio will be verified on the Google Voice tab before dialing.")
+        exit_code = 0
+    elif line_route is None:
         exit_code = _run_preflight(cfg)
     else:
         with acquire_line_session():
@@ -1496,7 +1651,9 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     loopback_device = map_windows_audio_name(
         args.loopback_device or cfg.loopback_device, kind="loopback"
     )
-    callback_number = args.callback_number or cfg.callback_number
+    from src.gv_accounts import callback_number_for_profile
+
+    callback_number = args.callback_number or cfg.callback_number or callback_number_for_profile(profile_name)
     agent_name      = args.agent_name or cfg.agent_name
     company_name    = args.company_name or cfg.company_name
     company_context = args.company_context or cfg.company_context
@@ -1532,7 +1689,7 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     if line_route is not None:
         loopback_device = line_route["loopback_device"]
         capture_device = "default"
-    loopback_device_index = (
+    loopback_device_index = 0 if use_browser_audio else (
         playback_index(loopback_device) if line_route else find_playable_loopback_device(loopback_device)
     )
     loopback_available    = loopback_device_index is not None
@@ -1554,7 +1711,7 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
             profile_name=profile_name,
         )
 
-    browser = GoogleVoiceBrowser(profile_name=profile_name, headless=args.headless)
+    browser = GoogleVoiceBrowser(profile_name=profile_name, headless=args.headless, use_browser_audio=use_browser_audio)
     logger.info("Launching Chrome for safe test call to %s", phone)
     browser.launch()
 
@@ -1599,6 +1756,7 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
             max_ring_seconds=getattr(cfg, "max_ring_seconds", 45.0),
             voicemail_detect_seconds=getattr(cfg, "voicemail_detect_seconds", 15.0),
             tts_warmup=cfg.tts_warmup,
+            listen_after_tts_delay_ms=cfg.listen_after_tts_delay_ms,
         )
     finally:
         browser.close()
@@ -1619,6 +1777,7 @@ def _run_parallel_live_batch(
     script_dir: Path,
     voicemail_dir: Path,
     shared_call_kwargs: dict,
+    use_browser_audio: bool = False,
 ) -> None:
     """Run the Auto Dialer fixed-slot queue with one browser/audio route per slot."""
     from src.batch_progress import mark_completed
@@ -1634,23 +1793,24 @@ def _run_parallel_live_batch(
             slot.loopback_device,
             slot.capture_device,
         )
-        loopback_index = find_playable_loopback_device(slot.loopback_device)
-        if loopback_index is None:
-            raise RuntimeError(
-                f"[Slot {slot.slot_id + 1}] loopback device not found: {slot.loopback_device}"
+        if use_browser_audio:
+            loopback_index = 0
+            slot_capture = f"browser:{slot.profile_name}"
+        else:
+            loopback_index = find_playable_loopback_device(slot.loopback_device)
+            if loopback_index is None:
+                raise RuntimeError(f"[Slot {slot.slot_id + 1}] loopback device not found: {slot.loopback_device}")
+            slot_capture = _prepare_live_call_audio(
+                cfg, loopback_device=slot.loopback_device, capture_device=slot.capture_device,
+                profile_name=slot.profile_name,
             )
-        slot_capture = _prepare_live_call_audio(
-            cfg,
-            loopback_device=slot.loopback_device,
-            capture_device=slot.capture_device,
-            profile_name=slot.profile_name,
-        )
         browser = GoogleVoiceBrowser(
             profile_name=slot.profile_name,
             headless=args.headless,
             avoid_page_reload=cfg.avoid_gv_page_reload,
             pulse_sink=getattr(slot, "pulse_sink", "") or "",
             pulse_source=getattr(slot, "pulse_source", "") or "",
+            use_browser_audio=use_browser_audio,
         )
         with holder_lock:
             browser_holder.append(browser)
@@ -1678,8 +1838,11 @@ def _run_parallel_live_batch(
                 raise RuntimeError(
                     f"[Slot {slot.slot_id + 1}] login did not complete: {status}"
                 )
-        cable_output = slot.loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
-        browser.ensure_microphone_device(cable_output)
+        if use_browser_audio:
+            browser.verify_line_microphone()
+        else:
+            cable_output = slot.loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
+            browser.ensure_microphone_device(cable_output)
         return {
             "browser": browser,
             "ai": GroqAgent(api_key=cfg.groq_api_key, model=cfg.llm_model_batch, backend=cfg.llm_backend),
@@ -1712,7 +1875,12 @@ def _run_parallel_live_batch(
             loopback_device_index=context["loopback_index"],
             loopback_available=True,
             capture_device=context["capture_device"],
+            isolated_diagnostics=use_browser_audio,
         )
+        if use_browser_audio and not (args.callback_number or cfg.callback_number):
+            from src.gv_accounts import callback_number_for_profile
+
+            kwargs["callback_number"] = callback_number_for_profile(slot.profile_name)
         completed_phone = None
         for attempt in range(2):
             try:
@@ -1779,6 +1947,14 @@ def _run_parallel_live_batch(
 
 def main() -> None:
     args = _parse_args()
+    explicit_browser_profiles = getattr(args, "browser_profiles", [])
+    if explicit_browser_profiles:
+        if args.safe_test or args.dry_run or not args.realtime or args.browser_audio is False:
+            raise SystemExit("--browser-profiles requires a live realtime browser-audio batch")
+        if len({profile.casefold() for profile in explicit_browser_profiles}) != len(explicit_browser_profiles):
+            raise SystemExit("Choose distinct Chrome profiles for the browser-audio batch")
+        args.profile = explicit_browser_profiles[0]
+        args.browser_audio = True
     if args.list_audio_devices:
         print_devices()
         return
@@ -1856,11 +2032,6 @@ def main() -> None:
     tts_voice = args.tts_voice or cfg.tts_voice
     piper_model_path = cfg.piper_model_path
 
-    if not callback_number:
-        raise SystemExit(
-            "CALLBACK_NUMBER is not configured. Add it to .env or pass --callback-number."
-        )
-
     from src.batch_progress import (
         contacts_fingerprint,
         filter_contacts,
@@ -1937,9 +2108,22 @@ def main() -> None:
     # One Google Voice account, one live call. Host headroom is logged and is
     # not used to open a second line.
     from src.capacity import capacity_report, google_voice_concurrent_calls
-    from src.gv_accounts import load_accounts
+    from src.gv_accounts import callback_number_for_profile, load_accounts
     enabled_accounts = [row for row in load_accounts(include_password=True) if row.get("enabled")]
     account_by_profile = {str(row["profile_name"]).casefold(): row for row in enabled_accounts}
+    browser_slots = []
+    if explicit_browser_profiles:
+        rows = [account_by_profile.get(profile.casefold()) for profile in explicit_browser_profiles]
+        if any(row is None for row in rows) or len({row["email"].casefold() for row in rows if row}) != len(rows):
+            raise SystemExit("Each browser-audio slot needs a distinct enabled Google Voice account")
+        for row in rows:
+            profile = row["profile_name"]
+            if not (args.callback_number or cfg.callback_number or callback_number_for_profile(profile)):
+                raise SystemExit(f"No callback number is configured for {profile}")
+            browser_slots.append({
+                "profile_name": profile, "account_id": row["id"], "account_email": row["email"],
+                "loopback_device": f"browser:{profile}", "capture_device": f"browser:{profile}",
+            })
     from src.agent_fleet import FLEET, prepare_slot_audio
 
     fleet_plan = FLEET.plan(enabled_accounts)
@@ -1977,6 +2161,13 @@ def main() -> None:
             ", ".join(slot.email or slot.profile_name for slot in fleet_plan.slots),
         )
 
+    callback_number = callback_number or callback_number_for_profile(profile_name)
+    if not callback_number:
+        raise SystemExit(
+            "No callback number is configured or provisioned for this profile. "
+            "Set CALLBACK_NUMBER or pass --callback-number."
+        )
+
     # Auto-route Windows mic/speakers first, then resolve PortAudio cable names.
     # VB-CABLE often renames itself ("CABLE Input" → "CABLE In 16 Ch"); setup alone
     # cannot invent a missing driver, but matching must tolerate those aliases.
@@ -1988,13 +2179,14 @@ def main() -> None:
             profile_name=profile_name,
         )
 
-    loopback_device_index = (
+    use_browser_audio = _use_browser_audio(args, line_route)
+    loopback_device_index = 0 if use_browser_audio else (
         playback_index(loopback_device) if line_route else find_playable_loopback_device(loopback_device)
     )
     loopback_available = loopback_device_index is not None
     from src.gv_lines import line_count, parallel_profiles
 
-    requested_slots = 1 if line_route else line_count()
+    requested_slots = len(browser_slots) if browser_slots else 1 if line_route else line_count()
     logger.info(
         "Live agents=%d. Each Google Voice account places %d call at a time. %s",
         requested_slots,
@@ -2130,7 +2322,7 @@ def main() -> None:
             primary_profile=profile_name,
             primary_loopback=loopback_device,
             primary_capture=capture_device,
-            parallel_profiles=parallel_profiles(requested_slots) if requested_slots > 1 else [],
+            parallel_profiles=(browser_slots or parallel_profiles(requested_slots)) if requested_slots > 1 else [],
             allow_shared_audio_routes=cfg.allow_shared_audio_routes,
         )
     except ValueError as exc:
@@ -2157,6 +2349,7 @@ def main() -> None:
             script_dir=script_dir,
             voicemail_dir=voicemail_dir,
             shared_call_kwargs=shared_call_kwargs,
+            use_browser_audio=use_browser_audio,
         )
         logger.info("All parallel calls complete. Logs: logs/call_logs.csv | Audio: %s/", output_dir)
         return
@@ -2168,6 +2361,7 @@ def main() -> None:
         avoid_page_reload=cfg.avoid_gv_page_reload,
         pulse_sink=first_slot.pulse_sink if first_slot else "",
         pulse_source=first_slot.pulse_source if first_slot else "",
+        use_browser_audio=use_browser_audio,
     )
     browser_holder.append(browser)
     logger.info("Launching Chrome profile: %s", profile_name)

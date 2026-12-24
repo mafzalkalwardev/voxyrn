@@ -18,7 +18,7 @@ from pathlib import Path
 from src.capacity import configured_line_count, sustainable_lines
 from src.paths import runtime_base
 
-MAX_LINES = 7
+MAX_LINES = 8
 FORBIDDEN_DISPLAYS = {":99"}
 VNC_PORT_BASE = 5910
 NOVNC_PORT_BASE = 6090
@@ -132,6 +132,14 @@ def ensure_profile(index: int) -> str:
 
 def ensure_line_profiles(count: int | None = None) -> list[str]:
     """Create any missing tony_N folders up to the armed line count."""
+    windows = windows_line_plan()
+    if windows:
+        names = []
+        for row in windows:
+            folder = _profiles_root() / row["profile_name"]
+            folder.mkdir(parents=True, exist_ok=True)
+            names.append(row["profile_name"])
+        return names
     count = line_count() if count is None else max(1, min(MAX_LINES, int(count)))
     return [ensure_profile(index) for index in range(1, count + 1)]
 
@@ -257,7 +265,41 @@ def open_signin(index: int) -> dict:
     }
 
 
+def windows_line_plan() -> list[dict]:
+    """Chrome lines from the local gv_N account registry."""
+    from src.gv_accounts import windows_chrome_lines
+
+    rows = []
+    for index, account in enumerate(windows_chrome_lines(), 1):
+        name = account["profile_name"]
+        signed = bool(account.get("session_ready"))
+        rows.append({
+            "index": index,
+            "profile_name": name,
+            "gv_account": account.get("name") or account.get("email") or name,
+            "email": account.get("email") or "",
+            "account_id": account.get("id") or "",
+            "display": "Windows console",
+            "window_position": "local",
+            "vnc_port": "",
+            "novnc_port": "",
+            "loopback_device": account.get("loopback_device") or "",
+            "capture_device": account.get("capture_device") or "",
+            "pulse_sink": "",
+            "pulse_source": "",
+            "signed_in": signed,
+            "status": "ready" if signed else "needs_signin",
+            "warning": "",
+        })
+    return rows
+
+
 def line_plan(count: int | None = None) -> list[dict]:
+    windows = windows_line_plan()
+    if windows:
+        if count is None:
+            return windows
+        return windows[: max(1, int(count))]
     count = line_count() if count is None else max(1, min(MAX_LINES, int(count)))
     rows = []
     for index in range(1, count + 1):

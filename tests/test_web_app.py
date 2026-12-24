@@ -97,7 +97,7 @@ def test_pending_user_cannot_start_dialing(client):
     assert "pending.agent" in page.text
     lines = client.get("/admin/lines")
     assert lines.status_code == 200
-    assert "voxyrn_to_gv_1" in lines.text
+    assert ("gv_1" in lines.text) or ("voxyrn_to_gv_1" in lines.text)
     assert ":99" not in lines.text
     raw = TestClient(app)
     from tests.conftest import login_form_csrf
@@ -161,6 +161,62 @@ def test_run_page_loads(client):
     assert r.status_code == 200
     assert "Live Run" in r.text
     assert "Single Test Call" in r.text
+
+
+def test_run_page_can_start_a_local_test_with_eight_profiles(client):
+    profiles = [f"gv_{i}" for i in range(1, 9)]
+    lines = [{"profile_name": profile} for profile in profiles]
+    with patch("src.gv_accounts.windows_chrome_lines", return_value=lines), \
+         patch("src.web_app.run_manager.start", return_value={"ok": True, "pid": 123}) as start:
+        page = client.get("/run")
+        assert "Start Local Batch (no dial)" in page.text
+        assert page.text.count('<input type="checkbox" name="localAgentProfile"') == 8
+        response = client.post("/api/run/local-agent-test", json={"profiles": profiles})
+    assert response.json() == {"ok": True, "pid": 123}
+    start.assert_called_once_with([
+        "--stages", "8", "--shared-test-callers", "--push-test-callers", "--agent-labels", *profiles,
+    ], local_test=True)
+
+
+def test_local_test_rejects_profiles_that_are_disabled_or_repeated(client):
+    with patch("src.gv_accounts.windows_chrome_lines", return_value=[{"profile_name": "gv_1"}]), \
+         patch("src.web_app.run_manager.start") as start:
+        for profiles in (["gv_2"], ["gv_1", "gv_1"], ["../gv_1"]):
+            response = client.post("/api/run/local-agent-test", json={"profiles": profiles})
+            assert response.status_code == 400
+    start.assert_not_called()
+
+
+def test_local_batch_divides_unique_numbers_and_serves_saved_audio(client, tmp_path):
+    from src.local_agent_batches import read_batch, run_dir, write_json
+
+    workbook = tmp_path / "contacts.csv"
+    workbook.write_text("Phone\n5125550101\n5125550102\n5125550101\n5125550103\n5125550104\n5125550105\n")
+    profiles = ["gv_1", "gv_2", "gv_3"]
+    with patch("src.local_agent_batches.runs_dir", return_value=tmp_path / "runs"), \
+         patch("src.gv_accounts.windows_chrome_lines", return_value=[{"profile_name": p} for p in profiles]), \
+         patch("src.web_app.run_manager.start", return_value={"ok": True, "pid": 123}) as start:
+        reply = client.post("/api/run/local-agent-test", json={
+            "profiles": profiles, "contacts_file": str(workbook), "limit": 5,
+        })
+        assert reply.status_code == 200
+        assert reply.json()["counts"] == {"gv_1": 2, "gv_2": 2, "gv_3": 1}
+        run_id = reply.json()["run_id"]
+        batch = read_batch(run_id)
+        assert [row["last4"] for row in batch["assignments"]["gv_1"]] == ["0101", "0104"]
+        assert "5125550101" not in (run_dir(run_id) / "manifest.json").read_text()
+        assert "--batch-id" in start.call_args.args[0]
+        record = run_dir(run_id) / "contact_1"
+        record.mkdir()
+        write_json(record / "result.json", {"status": "verified", "first_reply_seconds": 1.25})
+        (record / "agent.wav").write_bytes(b"RIFF")
+        history = f"/api/run/local-agent-history/{run_id}"
+        assert client.get("/api/run/local-agent-history").json()["runs"][0]["id"] == run_id
+        contact = client.get(history).json()["assignments"]["gv_1"][0]
+        assert contact["status"] == "verified"
+        assert contact["recordings"] == ["agent"]
+        assert client.get(f"{history}/contact_1/agent").content == b"RIFF"
+        assert client.get(f"{history}/contact_1/unlisted").status_code == 404
 
 
 def test_logs_page_loads(client):

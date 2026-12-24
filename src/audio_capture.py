@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import logging
 import queue
+import subprocess
 import sys
 import threading
 import warnings
+from collections import deque
 from typing import Optional
 
 import numpy as np
@@ -36,7 +38,13 @@ logger = logging.getLogger("GoogleVoiceAgent")
 _SAMPLERATE = 16000   # Whisper-native; also VAD-compatible
 _FRAME_MS   = 30      # 30 ms per frame
 
-_LOOPBACK_ALIASES = frozenset({"default", "loopback", "speaker", "speakers"})
+_LOOPBACK_ALIASES = frozenset({
+    "default", "loopback", "speaker", "speakers", "default loopback",
+})
+
+
+def is_speaker_loopback(device_hint: str) -> bool:
+    return device_hint.strip().casefold() in _LOOPBACK_ALIASES
 
 
 def _initialize_com_for_capture_thread() -> bool:
@@ -69,16 +77,24 @@ class AudioCapture:
         device_name_hint: str = "default",
         samplerate: int = _SAMPLERATE,
         frame_ms: int = _FRAME_MS,
+        browser_audio=None,
     ):
         self.device_name_hint = device_name_hint
         self.samplerate = samplerate
         self.frame_ms = frame_ms
         self.frame_size = int(samplerate * frame_ms / 1000)
+        self._browser_audio = browser_audio
 
         self._q: queue.Queue[np.ndarray] = queue.Queue(maxsize=1000)
         self._stop = threading.Event()
+        self._ready = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._process: subprocess.Popen | None = None
         self._error: Optional[Exception] = None
+        self.capture_mode = ""
+        self.selected_device_name = ""
+        self.selected_device_index: Optional[int] = None
+        self.selected_endpoint_id = ""
 
     # ------------------------------------------------------------------ #
     # Public API
@@ -86,8 +102,9 @@ class AudioCapture:
 
     def start(self) -> None:
         self._stop.clear()
+        self._ready.clear()
         self._error = None
-        if self.device_name_hint.lower() in _LOOPBACK_ALIASES:
+        if is_speaker_loopback(self.device_name_hint):
             # soundcard initializes its module-level COM helper at import time.
             # Load it on the caller thread first; the capture worker performs its
             # own balanced COM initialization in _run().
@@ -106,6 +123,9 @@ class AudioCapture:
 
     def stop(self) -> None:
         self._stop.set()
+        process = self._process
+        if process is not None and process.poll() is None:
+            process.terminate()
         if self._thread:
             self._thread.join(timeout=3.0)
         logger.debug("AudioCapture stopped")
@@ -116,6 +136,9 @@ class AudioCapture:
             return self._q.get(timeout=timeout)
         except queue.Empty:
             return None
+
+    def wait_ready(self, timeout: float = 5.0) -> bool:
+        return self._ready.wait(timeout) and self._error is None
 
     @property
     def last_error(self) -> Optional[Exception]:
@@ -129,11 +152,23 @@ class AudioCapture:
         """Non-blocking enqueue; drops frame if queue is full."""
         if not self._q.full():
             self._q.put(frame)
+        self._ready.set()
 
     def _run(self) -> None:
         com_initialized = False
         try:
             hint = (self.device_name_hint or "").lower()
+            if self._browser_audio is not None:
+                if self.samplerate != _SAMPLERATE or not self._browser_audio.eval("window.__voxyrnAudio?.ready()"):
+                    raise RuntimeError("Chrome caller audio is unavailable")
+                self.capture_mode = "browser_webrtc"
+                self.selected_device_name = self._browser_audio.profile
+                for frame in self._browser_audio.capture_frames(self.frame_size, self._stop):
+                    self._put(frame)
+                return
+            if hint.startswith("process:"):
+                self._run_process_loopback(int(hint.removeprefix("process:")))
+                return
             if sys.platform.startswith("linux") and (
                 hint.startswith("voxyrn_") or hint.endswith(".monitor")
             ):
@@ -142,6 +177,8 @@ class AudioCapture:
                 source = self.device_name_hint
                 if hint.startswith("voxyrn_") and not hint.endswith(".monitor"):
                     source = CAPTURE_MONITOR
+                self.capture_mode = "pulse_monitor"
+                self.selected_device_name = source
                 logger.info("AudioCapture using Pulse monitor %s", source)
                 capture_pulse_monitor(
                     source,
@@ -152,15 +189,53 @@ class AudioCapture:
                 )
                 return
             com_initialized = _initialize_com_for_capture_thread()
-            if self.device_name_hint.lower() in _LOOPBACK_ALIASES:
+            if is_speaker_loopback(self.device_name_hint):
                 self._run_soundcard_loopback()
             else:
                 self._run_sounddevice()
         except Exception as exc:
             self._error = exc
+            self._ready.set()
             logger.error("AudioCapture thread error: %s", exc)
         finally:
             _uninitialize_com_for_capture_thread(com_initialized)
+
+    def _run_process_loopback(self, pid: int) -> None:
+        from src.windows_process_audio import process_loopback_executable
+
+        if pid <= 0 or self.samplerate != 16000:
+            raise RuntimeError("Windows process loopback requires a real process ID and 16 kHz audio")
+        executable = process_loopback_executable()
+        process = subprocess.Popen(
+            [str(executable), str(pid)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self._process = process
+        try:
+            if self._stop.is_set():
+                return
+            if process.stdout.read(1) != b"\x01":
+                if self._stop.is_set():
+                    return
+                detail = process.stderr.read().decode(errors="replace").strip()
+                raise RuntimeError(f"Process loopback for PID {pid} could not start: {detail}")
+            self.capture_mode = "wasapi_process_loopback"
+            self.selected_device_name = f"Windows process {pid}"
+            self._ready.set()
+            while not self._stop.is_set():
+                data = process.stdout.read(self.frame_size * 2)
+                if len(data) != self.frame_size * 2:
+                    if not self._stop.is_set():
+                        raise RuntimeError(f"Process loopback for PID {pid} stopped delivering frames")
+                    return
+                self._put(np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=3)
+            process.stdout.close()
+            process.stderr.close()
+            self._process = None
 
     def _run_soundcard_loopback(self) -> None:
         """WASAPI loopback on the system default speaker."""
@@ -173,16 +248,18 @@ class AudioCapture:
             )
 
         speaker = sc.default_speaker()
-        try:
-            mic = sc.get_microphone(id=str(speaker.name), include_loopback=True)
-        except Exception as exc:
+        mic = next(
+            (row for row in sc.all_microphones(include_loopback=True)
+             if row.isloopback and row.id == speaker.id),
+            None,
+        )
+        if mic is None:
             raise RuntimeError(
-                f"Could not open WASAPI loopback capture for default speaker "
-                f"'{speaker.name}': {exc}"
-            ) from exc
+                f"No WASAPI loopback endpoint for the default speaker {speaker.name!r} ({speaker.id})"
+            )
 
         logger.info(
-            "Selected capture device for CAPTURE_DEVICE='%s': WASAPI loopback of default speaker '%s'",
+            "Selected capture device for CAPTURE_DEVICE='%s': WASAPI loopback of '%s'",
             self.device_name_hint,
             speaker.name,
         )
@@ -196,6 +273,10 @@ class AudioCapture:
             )
 
         with mic.recorder(samplerate=self.samplerate) as recorder:
+            self.capture_mode = "wasapi_speaker_loopback"
+            self.selected_device_name = speaker.name
+            self.selected_endpoint_id = speaker.id
+            self._ready.set()
             while not self._stop.is_set():
                 with warnings.catch_warnings():
                     warnings.filterwarnings(
@@ -249,4 +330,57 @@ class AudioCapture:
             blocksize=self.frame_size,
             callback=_cb,
         ):
+            self.capture_mode = "named_input"
+            self.selected_device_index = device_idx
+            self.selected_device_name = str(sd.query_devices(device_idx)["name"])
+            self._ready.set()
             self._stop.wait()
+
+
+class CallAnswerAudio:
+    """Feed the dialer caller audio while Google Voice is still showing call controls."""
+
+    def __init__(self, capture_hint: str, *, capture_factory=AudioCapture):
+        self._capture = capture_factory(device_name_hint=capture_hint)
+        self._prefix: deque[np.ndarray] = deque(maxlen=100)
+        self._preroll: deque[np.ndarray] = deque(maxlen=5)
+        self._voice_frames = 0
+        self._answered = False
+        self.ringback_heard = False
+
+    def __enter__(self) -> CallAnswerAudio:
+        self._capture.start()
+        if not self._capture.wait_ready(timeout=5.0):
+            self._capture.stop()
+            raise RuntimeError(f"Caller audio unavailable during dialing: {self._capture.last_error}")
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._capture.stop()
+
+    def answered(self) -> bool:
+        from src.rust_core import is_ringback_frame
+
+        while (frame := self._capture.read(timeout=0)) is not None:
+            if is_ringback_frame(frame):
+                self.ringback_heard = True
+                self._voice_frames = 0
+                if not self._answered:
+                    self._preroll.clear()
+                continue
+            if self._answered:
+                self._prefix.append(frame)
+                continue
+            self._preroll.append(frame)
+            if np.sqrt(np.mean(frame ** 2)) >= 0.010:
+                self._voice_frames += 1
+            else:
+                self._voice_frames = 0
+            if self._voice_frames >= 4:
+                self._answered = True
+                self._prefix.extend(self._preroll)
+        return self._answered
+
+    def initial_frames(self) -> tuple[np.ndarray, ...]:
+        self.answered()
+        return tuple(self._prefix)

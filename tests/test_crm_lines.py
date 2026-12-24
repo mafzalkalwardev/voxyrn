@@ -46,6 +46,7 @@ def test_lines_share_one_account_and_warn_past_capacity(tmp_path, monkeypatch):
     monkeypatch.setenv("VOXYRN_RAM_GB", "24")
     monkeypatch.setenv("VOXYRN_RESERVED_RAM_GB", "8")
     monkeypatch.setattr("src.gv_lines._profiles_root", lambda: tmp_path)
+    monkeypatch.setattr("src.gv_lines.windows_line_plan", lambda: [])
     (tmp_path / "tony").mkdir()
     (tmp_path / "tony" / "Cookie").write_text("keep", encoding="utf-8")
     (tmp_path / "tony" / ".gv_session_ok").write_text("ok", encoding="utf-8")
@@ -84,6 +85,7 @@ def test_lines_share_one_account_and_warn_past_capacity(tmp_path, monkeypatch):
 
 def test_old_session_marker_still_counts(tmp_path, monkeypatch):
     monkeypatch.setattr("src.gv_lines._profiles_root", lambda: tmp_path)
+    monkeypatch.setattr("src.gv_lines.windows_line_plan", lambda: [])
     folder = tmp_path / "tony"
     folder.mkdir()
     (folder / ".voxyrn_session").write_text("ok", encoding="utf-8")
@@ -97,6 +99,7 @@ def test_old_session_marker_still_counts(tmp_path, monkeypatch):
 
 def test_signin_opens_the_profile_on_display_98(tmp_path, monkeypatch):
     monkeypatch.setattr("src.gv_lines._profiles_root", lambda: tmp_path)
+    monkeypatch.setattr("src.gv_lines.windows_line_plan", lambda: [])
     (tmp_path / "tony").mkdir()
     monkeypatch.setattr("src.browser_launch.find_chromium_binary", lambda: "/usr/bin/chromium")
     from src.gv_lines import signin_command

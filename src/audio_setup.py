@@ -189,6 +189,7 @@ _PS_SET_DEFAULT = r"""
 $code = @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public class AudioPolicy {
   [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"),
    InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -207,19 +208,33 @@ public class AudioPolicy {
   }
   [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
   class PolicyConfigClient {}
-  public static int Set(string id) {
+  public static string Set(string id) {
     var cfg = (IPolicyConfig)new PolicyConfigClient();
-    int last = 0;
+    var sb = new StringBuilder();
     for (int role = 0; role <= 2; role++) {
-      last = cfg.SetDefaultEndpoint(id, role);
+      int hr = cfg.SetDefaultEndpoint(id, role);
+      if (sb.Length > 0) sb.Append(';');
+      sb.Append(role).Append('=').Append(hr);
     }
-    return last;
+    return sb.ToString();
   }
 }
 '@
 Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop | Out-Null
 [AudioPolicy]::Set('__DEVICE_ID__')
 """
+
+def read_default_capture_endpoint_ids() -> dict[int, str]:
+    """Return Windows default capture endpoint IDs keyed by audio role."""
+    from pycaw.pycaw import AudioUtilities
+    from src.audio_capture import _initialize_com_for_capture_thread, _uninitialize_com_for_capture_thread
+
+    initialized = _initialize_com_for_capture_thread()
+    try:
+        enumerator = AudioUtilities.GetDeviceEnumerator()
+        return {role: enumerator.GetDefaultAudioEndpoint(1, role).GetId() for role in range(3)}
+    finally:
+        _uninitialize_com_for_capture_thread(initialized)
 
 
 def set_windows_default_device(device_id: str, label: str = "") -> None:
@@ -247,27 +262,73 @@ def set_windows_default_device(device_id: str, label: str = "") -> None:
         if proc.returncode != 0:
             raise OSError(proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")
         out = (proc.stdout or "").strip().splitlines()
-        hr_text = out[-1].strip() if out else "0"
-        try:
-            hr = int(hr_text)
-        except ValueError:
-            hr = 0 if not hr_text else -1
-        if hr != 0:
-            raise OSError(f"SetDefaultEndpoint HRESULT {hr_text}")
+        raw = out[-1].strip() if out else ""
+        if not raw:
+            raise OSError("SetDefaultEndpoint returned empty output")
+        role_results: dict[int, int] = {}
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            role_text, hr_text = part.split("=", 1)
+            try:
+                role_results[int(role_text)] = int(hr_text)
+            except ValueError as exc:
+                raise OSError(f"SetDefaultEndpoint bad result {part!r}") from exc
+        if set(role_results) != {0, 1, 2}:
+            raise OSError(f"SetDefaultEndpoint missing roles: {raw}")
+        bad = {role: hr for role, hr in role_results.items() if hr != 0}
+        if bad:
+            raise OSError(f"SetDefaultEndpoint HRESULT failures {bad}")
+
+        # Capture defaults only apply when this ID is a capture endpoint.
+        capture_ids = {
+            endpoint.device_id.casefold()
+            for endpoint in list_audio_endpoints("Capture")
+            if endpoint.device_id
+        }
+        if device_id.casefold() in capture_ids:
+            try:
+                defaults = read_default_capture_endpoint_ids()
+            except OSError as exc:
+                logger.warning(
+                    "Could not read back default capture endpoints after set (%s); "
+                    "continuing because SetDefaultEndpoint HRESULTs were success",
+                    exc,
+                )
+                defaults = {}
+            if defaults:
+                mismatches = {
+                    role: defaults.get(role, "")
+                    for role in (0, 1, 2)
+                    if defaults.get(role, "").casefold() != device_id.casefold()
+                }
+                if mismatches:
+                    raise OSError(
+                        "Default capture endpoint mismatch after set "
+                        f"(wanted {device_id}; got {mismatches})"
+                    )
+            else:
+                logger.warning(
+                    "Default capture readback empty after set for %s; "
+                    "SetDefaultEndpoint reported success for all roles",
+                    device_id,
+                )
         logger.info(
-            "Windows default audio set: %s (%s)",
+            "Windows default audio set: %s (%s) roles=%s",
             label or device_id,
             device_id,
+            raw,
         )
     finally:
         Path(path).unlink(missing_ok=True)
 
 
 def _speakers_endpoint_volume():
-    """Return pycaw EndpointVolume for the Windows default speakers."""
+    """Return EndpointVolume for the console render role used by Chrome and SoundCard."""
     from pycaw.pycaw import AudioUtilities
 
-    return AudioUtilities.GetSpeakers().EndpointVolume
+    enumerator = AudioUtilities.GetDeviceEnumerator()
+    return AudioUtilities.CreateDevice(enumerator.GetDefaultAudioEndpoint(0, 0)).EndpointVolume
 
 
 def get_default_speaker_muted() -> Optional[bool]:
@@ -286,10 +347,6 @@ def get_default_speaker_muted() -> Optional[bool]:
 def set_default_speaker_muted(muted: bool) -> bool:
     """
     Mute/unmute the Windows default playback device (Speakers).
-
-    WASAPI loopback capture still receives call audio while Speakers are muted
-    on this Realtek/Windows stack, so recordings and STT keep both sides without
-    blasting the room. Toggle listen-in in Voxyrn to unmute when you want to hear.
 
     On Linux, muted=True removes the Pulse loopback to the default sink.
     The virtual monitor used for recordings is unchanged.
@@ -310,29 +367,48 @@ def set_default_speaker_muted(muted: bool) -> bool:
         return ok
     except Exception as exc:
         logger.warning("set_default_speaker_muted(%s) via pycaw failed: %s", muted, exc)
-        # Fall back to SoundVolumeView (common when COM endpoint lookup breaks).
-        svv_candidates = [
-            Path(r"C:\Program Files\VB\CABLE\SoundVolumeView\SoundVolumeView.exe"),
-            Path(r"C:\Program Files\NirSoft\SoundVolumeView\SoundVolumeView.exe"),
-            Path(__file__).resolve().parents[1] / "tools" / "audio" / "SoundVolumeView.exe",
-        ]
-        svv = next((p for p in svv_candidates if p.is_file()), None)
-        if svv is None:
-            return False
-        try:
-            action = "/Mute" if muted else "/Unmute"
-            subprocess.run(
-                [str(svv), action, "Speakers"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
+        return False
+
+
+def verify_caller_capture(capture_hint: str, line_route: dict) -> str:
+    """Verify caller capture for a managed Windows line before placing a call."""
+    from src.audio_capture import AudioCapture, is_speaker_loopback
+
+    capture = AudioCapture(device_name_hint=capture_hint)
+    try:
+        capture.start()
+        if not capture.wait_ready(timeout=5.0):
+            raise RuntimeError(
+                f"Caller audio capture is unavailable before dialing: "
+                f"{capture.last_error or 'stream did not open'}"
             )
-            logger.info("Speakers mute=%s via SoundVolumeView fallback", muted)
-            return True
-        except Exception as svv_exc:
-            logger.warning("SoundVolumeView mute fallback failed: %s", svv_exc)
-            return False
+        if is_speaker_loopback(capture_hint):
+            tts_endpoint = line_route.get("loopback_endpoint_id", "").casefold()
+            tts_names = {
+                line_route.get(key, "").strip().casefold()
+                for key in ("loopback_device", "loopback_wasapi_name")
+            }
+            actual_endpoint = capture.selected_endpoint_id.casefold()
+            actual_name = capture.selected_device_name.strip().casefold()
+            same_endpoint = (
+                actual_endpoint == tts_endpoint if tts_endpoint and actual_endpoint
+                else bool(actual_name and actual_name in tts_names)
+            )
+            if same_endpoint:
+                raise RuntimeError(
+                    "Caller capture is on the outbound TTS cable. Set the Windows "
+                    "default output to the separate Google Voice speaker endpoint."
+                )
+            if get_default_speaker_muted() is not False and not set_default_speaker_muted(False):
+                raise RuntimeError("Could not verify that the Google Voice speaker is unmuted")
+        elif (
+            capture.capture_mode == "named_input"
+            and capture.selected_device_name.strip().casefold() == line_route["capture_device"].strip().casefold()
+        ):
+            raise RuntimeError("Caller capture resolves to the microphone Chrome uses to send agent audio")
+        return capture.selected_device_name
+    finally:
+        capture.stop()
 
 
 def ensure_windows_microphone_privacy() -> bool:
@@ -458,8 +534,7 @@ def ensure_live_call_audio(
     Configure laptop + Chrome prefs so a live dial can hear and speak correctly.
     Safe to call before every live-call session.
 
-    When live_listen_enabled is False, Speakers are muted so you are not forced
-    to hear both sides all day. Capture + recordings still get both voices.
+    Keep the Windows console render endpoint active when the caller capture uses it.
     """
     if sys.platform != "win32":
         from src.linux_audio import ensure_linux_call_audio
@@ -520,14 +595,16 @@ def ensure_live_call_audio(
                 "so WASAPI loopback can still hear the call."
             )
 
-        # Silent by default: mute Speakers unless the operator wants listen-in.
-        want_mute = not bool(live_listen_enabled)
+        from src.audio_capture import is_speaker_loopback
+
+        uses_speaker_loopback = is_speaker_loopback(capture)
+        want_mute = not live_listen_enabled and not uses_speaker_loopback
         if set_default_speaker_muted(want_mute):
             result.speaker_muted = want_mute
             result.messages.append(
-                "Speakers unmuted (listen-in ON)"
-                if live_listen_enabled
-                else "Speakers muted (silent dialing; recordings still capture both sides)"
+                "Speakers kept active for caller capture" if uses_speaker_loopback
+                else "Speakers unmuted (listen-in ON)" if live_listen_enabled
+                else "Speakers muted (listen-in OFF)"
             )
         else:
             result.messages.append("Could not change Speakers mute for listen-in control")

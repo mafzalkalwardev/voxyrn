@@ -183,6 +183,37 @@ def load_accounts(*, include_password: bool = False) -> list[dict[str, Any]]:
     return rows
 
 
+def callback_number_for_profile(profile_name: str) -> str:
+    """Use the provisioned Voice line as the callback when none was configured."""
+    account = next(
+        (row for row in load_accounts()
+         if row["enabled"] and row["profile_name"].casefold() == profile_name.casefold()),
+        None,
+    )
+    if account is None:
+        return ""
+    path = runtime_base() / "data" / "gv_line_numbers.json"
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(rows, dict):
+        return ""
+    for email, row in rows.items():
+        if email.casefold() != account["email"].casefold() or not isinstance(row, dict):
+            continue
+        if str(row.get("profile", "")).casefold() != profile_name.casefold():
+            return ""
+        raw = str(row.get("number", "")).strip()
+        number = re.sub(r"[\s().-]", "", raw)
+        if re.fullmatch(r"\d{10}", number):
+            number = f"+1{number}"
+        elif re.fullmatch(r"1\d{10}", number):
+            number = f"+{number}"
+        return number if re.fullmatch(r"\+[1-9]\d{7,14}", number) else ""
+    return ""
+
+
 def save_account(payload: dict[str, Any]) -> dict[str, Any]:
     existing: list[dict[str, Any]] = []
     if ACCOUNTS_FILE.exists():
@@ -256,5 +287,18 @@ def public_accounts() -> list[dict[str, Any]]:
     for row in rows:
         row["session_ready"] = session_marker_path(row["profile_name"]).exists()
         row["audio_ready"] = bool(row["loopback_device"] and row["capture_device"])
+    return rows
+
+
+def windows_chrome_lines() -> list[dict[str, Any]]:
+    """Enabled gv_N Chrome profiles already provisioned on this Windows host."""
+    if sys.platform != "win32":
+        return []
+    rows = []
+    for row in public_accounts():
+        profile = str(row.get("profile_name") or "")
+        if row.get("enabled") and re.fullmatch(r"gv_\d+", profile, re.IGNORECASE):
+            rows.append(row)
+    rows.sort(key=lambda row: int(re.search(r"\d+", row["profile_name"]).group()))
     return rows
 

@@ -36,6 +36,10 @@ class VADConfig:
     # This lets Tony reply ~540 ms faster after the carrier finishes speaking.
     silence_trigger_frames: int = 12
 
+    # Live calls can allow a longer pause after a short pickup such as "hello"
+    # without holding every full sentence open for the same amount of time.
+    short_utterance_silence_frames: int = 0
+
     # Hard cap on segment length.
     max_speech_seconds: float = 25.0
 
@@ -120,8 +124,12 @@ class EnergyVAD:
                 * self.config.samplerate
                 / max(1, int(self.config.samplerate * self.config.frame_ms / 1000))
             )
+            silence_frames = self.config.silence_trigger_frames
+            speech_duration_ms = (self._speech_frames - self._silence_count) * self.config.frame_ms
+            if speech_duration_ms < 600:
+                silence_frames = max(silence_frames, self.config.short_utterance_silence_frames)
             timed_out    = self._speech_frames >= max_frames
-            long_silence = self._silence_count >= self.config.silence_trigger_frames
+            long_silence = self._silence_count >= silence_frames
 
             if timed_out or long_silence:
                 audio = np.concatenate(self._speech_buf)

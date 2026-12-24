@@ -170,8 +170,8 @@ class ConversationAgent:
         self.contact_phone = contact_phone
         self.rate_limit_per_minute = rate_limit_per_minute
         self.state = DispatcherConversationState()
-        self._system = self._build_system_prompt()
         self._history: list[dict] = []
+        self._system = self._build_system_prompt()
         self._turn_count: int = 0
         self._consecutive_negatives: int = 0
         self._engaged: bool = False
@@ -376,6 +376,7 @@ class ConversationAgent:
         return self._raw_complete(prompt, max_tokens=60)
 
     def _build_system_prompt(self) -> str:
+        history = getattr(self, "_history", ())
         prompt = build_dynamic_system_prompt(
             agent_name=self.agent_name,
             company_name=self.company_name,
@@ -384,6 +385,8 @@ class ConversationAgent:
             company_context=self.company_context,
             contact_name=self.contact_name,
             state=self.state,
+            compact=getattr(self, "_backend", "") == "local",
+            latest_utterance=history[-1]["content"] if history else "",
         )
         language = os.getenv("CALL_LANGUAGE", "en").strip().lower()[:2]
         if language == "es":

@@ -5,8 +5,8 @@ Critical invariants:
      It appears from the moment dialing starts — before answer.
   2. The Google Voice voicemail navigation link MUST NOT trigger VOICEMAIL.
      Only active-call recording/leave-a-message cues count.
-  3. Verified answered-call controls (Hold, Mute, Transfer, Add a call, Record)
-     MUST trigger CONNECTED — they appear only after the remote party answers.
+  3. Managed Windows lines require caller audio before accepting call controls
+     as evidence of pickup. Those controls can also appear during ringback.
   4. Audio must never fall back to default speakers during a live call.
   5. Number input selectors must not match the global search box.
 """
@@ -16,6 +16,9 @@ import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
+
+from src.audio_capture import CallAnswerAudio
 from src.call_session import CallSession, CallState
 from src.google_voice import (
     GoogleVoiceBrowser,
@@ -105,13 +108,7 @@ class TestConnectedDetection:
         assert state == CallState.CONNECTED
 
     def test_answered_controls_trigger_connected(self):
-        """
-        Verified in-call controls (Hold, Mute, Transfer …) trigger CONNECTED.
-
-        These controls appear ONLY after the remote party answers.  During
-        ringing only the hangup button is present.  Seeing any of these is
-        conclusive proof that the call is live.
-        """
+        """Legacy callers without an audio probe can use stable call controls."""
         browser = _make_browser()
         session = _ringing_session()
 
@@ -128,19 +125,54 @@ class TestConnectedDetection:
         assert state == CallState.CONNECTED
         assert session.state == CallState.CONNECTED
 
+    def test_managed_call_controls_do_not_confirm_ringback_as_pickup(self):
+        browser = _make_browser()
+        session = _ringing_session()
+        probe = CallAnswerAudio("default")
+        t = np.arange(480) / 16000
+        ringing = 0.12 * (np.sin(2 * np.pi * 440 * t) + np.sin(2 * np.pi * 480 * t))
+        probe._capture = MagicMock()
+        frames = iter([ringing] * 8 + [np.zeros(480)] * 5)
+        probe._capture.read.side_effect = lambda timeout: next(frames, None)
+        with patch.object(browser, "_connected_timer_evidence", return_value=None), \
+             patch.object(browser, "_connected_timer_present", return_value=False), \
+             patch.object(browser, "_answered_controls_present", return_value=(True, ["Hold call", "Mute call"])), \
+             patch.object(browser, "_any_present", return_value=False), \
+             patch.object(browser, "_voicemail_cue_present", return_value=False), \
+             patch.object(browser, "_page_contains_voicemail", return_value=False):
+            state = browser.detect_call_state(
+                session, timeout=0.15, poll_interval=0.01, min_ring_seconds=0, answer_audio=probe,
+            )
+
+        assert probe.ringback_heard
+        assert not probe.answered()
+        assert state == CallState.FAILED
+
+        speech_like = 0.08 * np.sin(2 * np.pi * 230 * t)
+        frames = iter([speech_like] * 5)
+        assert probe.answered()
+        buffered = probe.initial_frames()
+        assert np.all(buffered[0] == 0)
+        assert len(buffered[1:]) == 5
+        assert all(np.array_equal(frame, speech_like) for frame in buffered[1:])
+
     def test_answered_controls_reason_recorded_in_session_notes(self):
         """Session notes include which answered controls were seen."""
         browser = _make_browser()
         session = _ringing_session()
+        probe = MagicMock()
+        probe.answered.return_value = True
+        probe.ringback_heard = False
 
-        with patch.object(browser, "_connected_timer_present", return_value=False), \
+        with patch.object(browser, "_connected_timer_evidence", return_value=None), \
+             patch.object(browser, "_connected_timer_present", return_value=False), \
              patch.object(browser, "_answered_controls_present",
                           return_value=(True, ["Hold call", "Mute call", "Transfer"])), \
              patch.object(browser, "_any_present", return_value=False), \
              patch.object(browser, "_voicemail_cue_present", return_value=False), \
              patch.object(browser, "_page_contains_voicemail", return_value=False):
             browser.detect_call_state(
-                session, poll_interval=0.01, timeout=0.5, min_ring_seconds=0
+                session, poll_interval=0.01, timeout=1.0, min_ring_seconds=0, answer_audio=probe,
             )
 
         assert session.state == CallState.CONNECTED

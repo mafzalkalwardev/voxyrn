@@ -16,6 +16,7 @@ import logging
 import os
 import time
 import wave
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -158,6 +159,20 @@ class GroqWhisperSTT:
         return ""
 
 
+@lru_cache(maxsize=2)
+def _load_local_whisper(model: str, directory: Path, device: str, compute_type: str, threads: int):
+    from faster_whisper import WhisperModel
+
+    directory.mkdir(parents=True, exist_ok=True)
+    kwargs = {"cpu_threads": threads} if device == "cpu" else {}
+    if device == "cpu":
+        kwargs["num_workers"] = max(1, min(4, (os.cpu_count() or 1) // (2 * threads)))
+    return WhisperModel(
+        model, device=device, compute_type=compute_type,
+        download_root=str(directory), local_files_only=True, **kwargs,
+    )
+
+
 class LocalWhisperSTT:
     """faster-whisper on this machine. The model files stay under models/stt."""
 
@@ -181,11 +196,12 @@ class LocalWhisperSTT:
         self.model_dir = path
         self._model = None
 
+    def warm(self) -> None:
+        """Load the speech model before a call starts."""
+        self._load()
+
     def _load(self):
         if self._model is None:
-            from faster_whisper import WhisperModel
-
-            self.model_dir.mkdir(parents=True, exist_ok=True)
             from src.infer_device import inference_plan
 
             plan = inference_plan()
@@ -193,15 +209,9 @@ class LocalWhisperSTT:
                 cpu_threads = int(os.getenv("STT_THREADS", "1"))
             except ValueError:
                 cpu_threads = 1
-            kwargs = {
-                "device": plan["device"],
-                "compute_type": plan["compute_type"],
-                "download_root": str(self.model_dir),
-                "local_files_only": True,
-            }
-            if plan["device"] == "cpu":
-                kwargs["cpu_threads"] = max(1, cpu_threads)
-            self._model = WhisperModel(self.model, **kwargs)
+            self._model = _load_local_whisper(
+                self.model, self.model_dir, plan["device"], plan["compute_type"], max(1, cpu_threads),
+            )
         return self._model
 
     def transcribe(
@@ -229,7 +239,7 @@ class LocalWhisperSTT:
             # Phone / WASAPI loopback clips often get wiped by Whisper's internal VAD.
             # Prefer no VAD first, then one VAD retry if the decode looks empty/garbage.
             transcript = self._decode(audio, hint, vad_filter=False)
-            if not transcript or _is_garbage_transcript(transcript):
+            if self.retry_count and (not transcript or _is_garbage_transcript(transcript)):
                 retry = self._decode(audio, hint, vad_filter=True)
                 if retry and not _is_garbage_transcript(retry):
                     transcript = retry
@@ -254,13 +264,71 @@ class LocalWhisperSTT:
             audio,
             language=self.language,
             vad_filter=vad_filter,
-            beam_size=1,
+            beam_size=3,
             temperature=0.0,
             initial_prompt=hint or None,
             condition_on_previous_text=False,
             no_speech_threshold=0.5,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()
+
+
+@lru_cache(maxsize=2)
+def _load_zipformer(directory: Path):
+    try:
+        from sherpa_onnx import OfflineRecognizer
+    except ImportError as exc:
+        raise RuntimeError("Zipformer requires the optional sherpa-onnx package") from exc
+
+    paths = {
+        "encoder": directory / "encoder-epoch-99-avg-1.int8.onnx",
+        "decoder": directory / "decoder-epoch-99-avg-1.onnx",
+        "joiner": directory / "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens": directory / "tokens.txt",
+    }
+    if not all(path.is_file() for path in paths.values()):
+        raise FileNotFoundError(f"Incomplete Zipformer model in {directory}")
+    return OfflineRecognizer.from_transducer(
+        **{key: str(path) for key, path in paths.items()}, num_threads=1, decoding_method="modified_beam_search",
+    )
+
+
+class LocalZipformerSTT:
+    """English recognition for the short turns captured by the call VAD."""
+
+    def __init__(self, model_dir: str | None = None):
+        base = Path(model_dir or os.getenv("STT_MODEL_DIR", "models/stt")).expanduser()
+        if not base.is_absolute():
+            base = Path(__file__).resolve().parent.parent / base
+        self.model_dir = base / "zipformer-small-en"
+        self.last_empty_reason = ""
+        self._recognizer = None
+
+    def warm(self) -> None:
+        self._recognizer = _load_zipformer(self.model_dir)
+
+    def transcribe(self, audio: np.ndarray, samplerate: int = 16000, prompt: Optional[str] = None) -> str:
+        self.last_empty_reason = ""
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if samplerate <= 0 or len(samples) < samplerate * _MIN_DURATION_S:
+            self.last_empty_reason = "audio too short"
+            return ""
+        samples = samples[:int(samplerate * _MAX_DURATION_S)]
+        if self._recognizer is None:
+            self.warm()
+        stream = self._recognizer.create_stream()
+        stream.accept_waveform(samplerate, _condition_stt_audio(samples))
+        self._recognizer.decode_stream(stream)
+        text = stream.result.text.strip().lower()
+        if not text:
+            self.last_empty_reason = "local Zipformer returned no text"
+        return text
+
+
+def create_local_stt(model_size: str, **kwargs) -> LocalWhisperSTT | LocalZipformerSTT:
+    if model_size == "zipformer-small-en":
+        return LocalZipformerSTT(model_dir=kwargs.get("model_dir"))
+    return LocalWhisperSTT(model_size=model_size, **kwargs)
 
 
 # ------------------------------------------------------------------ #

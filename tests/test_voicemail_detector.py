@@ -25,6 +25,14 @@ def test_beep_detector_on_tone():
     assert found
 
 
+def test_beep_detector_rejects_multiple_frequencies_in_voicemail_band():
+    sr = 16000
+    t = np.arange(480) / sr
+    voiced = 0.12 * sum(np.sin(2 * np.pi * frequency * t) for frequency in (800, 1100, 1450))
+    det = BeepDetector()
+    assert not any(det.process_frame(voiced, samplerate=sr) for _ in range(25))
+
+
 def test_classifier_reset():
     clf = VoicemailAudioClassifier()
     clf.reset()

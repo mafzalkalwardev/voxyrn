@@ -75,6 +75,19 @@ def test_stop_interrupts_tts_immediately():
     mock_tts.stop.assert_called_once_with()
 
 
+def test_capture_meter_updates_are_throttled_without_delaying_state_events():
+    loop, _, _, _ = _make_loop()
+    with patch.object(loop, "_write_diagnostics") as write:
+        loop._write_capture_diagnostics(1.0, False)
+        loop._write_capture_diagnostics(1.03, True)
+        loop._set_state("CAPTURING_SPEECH")
+        loop._write_capture_diagnostics(1.25, True)
+
+    assert [call.kwargs for call in write.call_args_list] == [
+        {"vad_detected": False}, {}, {"vad_detected": True},
+    ]
+
+
 def test_stt_result_is_discarded_when_call_stops_during_transcription():
     loop, _, mock_agent, mock_stt = _make_loop()
     loop._response_active.set()
@@ -91,6 +104,51 @@ def test_stt_result_is_discarded_when_call_stops_during_transcription():
     mock_agent.respond_to_streaming.assert_not_called()
 
 
+def test_response_thread_handles_caller_after_screening(tmp_path):
+    loop, _, agent, stt = _make_loop()
+    loop._diagnostics_path = tmp_path / "diagnostics.json"
+    loop._stream_llm_replies = False
+    loop._response_active.set()
+    stt.transcribe.side_effect = ["Please say your name.", "I run a dry van."]
+    replied = threading.Event()
+
+    def reply(text):
+        replied.set()
+        return "What equipment do you run?"
+
+    agent.respond_to.side_effect = reply
+    loop._speech_q.put(np.zeros(16000, dtype=np.float32))
+    loop._speech_q.put(np.zeros(16000, dtype=np.float32))
+    worker = threading.Thread(target=loop._response_loop, daemon=True)
+    worker.start()
+    try:
+        assert replied.wait(timeout=2.0)
+        agent.respond_to.assert_called_once_with("I run a dry van.")
+    finally:
+        loop.stop()
+        worker.join(timeout=2.0)
+
+
+def test_response_reuses_the_opening_transcript(tmp_path):
+    loop, _, agent, stt = _make_loop()
+    loop._diagnostics_path = tmp_path / "diagnostics.json"
+    loop._stream_llm_replies = False
+    replied = threading.Event()
+    agent.respond_to.side_effect = lambda text: replied.set() or "What equipment do you run?"
+    with patch.object(loop, "_write_speech_segment", return_value=""):
+        loop._handle_speech_segment(np.zeros(16000, dtype=np.float32), time.monotonic())
+    loop._response_active.set()
+    worker = threading.Thread(target=loop._response_loop, daemon=True)
+    worker.start()
+    try:
+        assert replied.wait(2.0)
+        stt.transcribe.assert_called_once()
+        agent.respond_to.assert_called_once_with("I run a dry van.")
+    finally:
+        loop.stop()
+        worker.join(timeout=2.0)
+
+
 def test_opening_line_spoken_on_run():
     """auto_opening=True should call tts.speak() with the agent's opening line."""
     with patch("src.conversation_loop.AudioCapture") as MockCapture, \
@@ -103,11 +161,11 @@ def test_opening_line_spoken_on_run():
         loop, mock_tts, mock_agent, _ = _make_loop()
         mock_agent.opening_line.return_value = "Hi, Tony here."
 
-        def stop_soon():
-            time.sleep(0.15)
+        def stop_after_opening():
+            loop._response_active.wait(timeout=5)
             loop.stop()
 
-        threading.Thread(target=stop_soon, daemon=True).start()
+        threading.Thread(target=stop_after_opening, daemon=True).start()
         loop.run(auto_opening=True)
 
         mock_tts.speak.assert_called_once_with("Hi, Tony here.")

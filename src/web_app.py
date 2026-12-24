@@ -156,7 +156,7 @@ class AuthGateMiddleware:
         request = Request(scope, receive)
         path = _normalize_path(scope.get("path") or "/")
         method = scope.get("method", "GET").upper()
-        from src.auth import public_user
+        from src.auth import ensure_local_console_user, local_open_console, new_csrf_token, public_user
 
         username = ""
         try:
@@ -164,8 +164,41 @@ class AuthGateMiddleware:
         except Exception:
             username = ""
         user = public_user(username) if username else None
+        local_open = local_open_console(request)
+        request.state.local_open = local_open
+        csrf = ""
+        if not user and local_open:
+            user = ensure_local_console_user()
+            if user:
+                try:
+                    request.session["user"] = user["username"]
+                    csrf = str(request.session.get("csrf") or "") or new_csrf_token()
+                    request.session["csrf"] = csrf
+                except Exception:
+                    user = None
         if user:
             request.state.user = user
+            try:
+                csrf = csrf or str(request.session.get("csrf") or "")
+                if not csrf:
+                    csrf = new_csrf_token()
+                    request.session["csrf"] = csrf
+            except Exception:
+                csrf = ""
+        if local_open and path in {"/", "/login"} and method in {"GET", "HEAD"}:
+            response = RedirectResponse("/dashboard", status_code=303)
+            if csrf:
+                response.set_cookie(
+                    "voxyrn_csrf",
+                    csrf,
+                    httponly=False,
+                    samesite="lax",
+                    secure=False,
+                    max_age=12 * 3600,
+                    path="/",
+                )
+            await response(scope, receive, send)
+            return
         if _is_public(path, method):
             await self.app(scope, receive, send)
             return
@@ -341,7 +374,7 @@ def _load_config() -> dict:
             "max_silence_seconds": get_cfg("max_silence_seconds", 8.0),
             "llm_model_realtime": get_cfg("llm_model_realtime", cfg.groq_model),
             "llm_model_batch": get_cfg("llm_model_batch", cfg.groq_model),
-            "listen_after_tts_delay_ms": get_cfg("listen_after_tts_delay_ms", 250),
+            "listen_after_tts_delay_ms": get_cfg("listen_after_tts_delay_ms", 100),
             "use_thinking_fillers": get_cfg("use_thinking_fillers", True),
             "filler_probability": get_cfg("filler_probability", 0.0),
             "stream_llm_replies": get_cfg("stream_llm_replies", True),
@@ -393,6 +426,7 @@ class RunManager:
         self._status: str = "idle"   # idle | running | stopping | completed | failed
         self._reader: Optional[threading.Thread] = None
         self._exit_code: Optional[int] = None
+        self._local_test = False
         # Async event to wake up SSE waiters
         self._new_data_event = asyncio.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -409,53 +443,86 @@ class RunManager:
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
-    def start(self, extra_args: List[str]) -> dict:
-        if self.is_running:
-            return {"ok": False, "error": "A run is already in progress"}
+    def start(self, extra_args: List[str], *, local_test: bool = False, batch: dict | None = None) -> dict:
+        if local_test:
+            python = resource_path(".venv", "Scripts", "python.exe")
+            if not python.is_file():
+                python = Path(sys.executable)
+            cmd = [str(python), "-u", str(resource_path("scripts", "local_peer_calls.py")), *extra_args]
+        elif getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--agent-cli", *extra_args]
+        else:
+            cmd = [sys.executable, "-m", "src.main", *extra_args]
         with self._lock:
+            if self.is_running or self._status == "stopping":
+                return {"ok": False, "error": "A run is already in progress"}
             self._lines = []
             self._exit_code = None
             self._status = "running"
-        try:
-            self._loop = asyncio.get_event_loop()
-        except RuntimeError:
-            self._loop = None
-        if getattr(sys, "frozen", False):
-            cmd = [sys.executable, "--agent-cli"] + extra_args
-        else:
-            cmd = [sys.executable, "-m", "src.main"] + extra_args
-        try:
-            self._process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                cwd=str(BASE_DIR),
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
-            )
-        except Exception as exc:
-            with self._lock:
+            try:
+                self._loop = asyncio.get_event_loop()
+            except RuntimeError:
+                self._loop = None
+            try:
+                process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    cwd=str(BASE_DIR),
+                    env={
+                        **os.environ,
+                        "PYTHONUNBUFFERED": "1",
+                        "VOXYRN_SEQUENTIAL_AUDIO": os.environ.get("VOXYRN_SEQUENTIAL_AUDIO", "1"),
+                    },
+                )
+            except Exception as exc:
                 self._status = "failed"
-            return {"ok": False, "error": str(exc)}
-        self._reader = threading.Thread(
-            target=self._read_output, daemon=True, name="RunOutputReader"
-        )
-        self._reader.start()
-        return {"ok": True, "pid": self._process.pid}
+                return {"ok": False, "error": str(exc)}
+            self._process = process
+            self._local_test = local_test
+            self._reader = threading.Thread(
+                target=self._read_output, args=(process, batch), daemon=True, name="RunOutputReader"
+            )
+            self._reader.start()
+        return {"ok": True, "pid": process.pid}
 
     def stop(self) -> dict:
-        if not self.is_running:
-            with self._lock:
-                self._status = "idle"
-            return {"ok": True, "message": "No active run"}
         with self._lock:
+            if self._status == "stopping":
+                return {"ok": True, "message": "Stop already in progress"}
+            if not self.is_running:
+                self._status = "idle"
+                return {"ok": True, "message": "No active run"}
+            process = self._process
+            local_test = self._local_test
             self._status = "stopping"
+        children = []
+        if local_test:
+            import psutil
+
+            try:
+                children = psutil.Process(process.pid).children(recursive=True)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
         try:
-            self._process.terminate()
-            self._process.wait(timeout=12)
+            process.terminate()
+            for child in reversed(children):
+                try:
+                    child.terminate()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            process.wait(timeout=12)
         except subprocess.TimeoutExpired:
-            self._process.kill()
+            process.kill()
+        if children:
+            _, still_running = psutil.wait_procs(children, timeout=3)
+            for child in still_running:
+                try:
+                    child.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
         with self._lock:
             self._status = "stopped"
         return {"ok": True, "message": "Run stopped"}
@@ -477,23 +544,34 @@ class RunManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _read_output(self) -> None:
-        assert self._process is not None
-        assert self._process.stdout is not None
+    def _read_output(self, process, batch=None) -> None:
+        assert process.stdout is not None
         try:
-            for raw in self._process.stdout:
+            for raw in process.stdout:
                 line = raw.rstrip("\n\r")
                 with self._lock:
+                    if self._process is not process:
+                        break
                     self._lines.append(line)
                 self._signal_new_data()
         except Exception as exc:
             logger.debug("RunManager reader exception: %s", exc)
         finally:
-            rc = self._process.wait()
-            self._exit_code = rc
+            rc = process.wait()
             with self._lock:
-                if self._status not in ("stopping", "stopped"):
-                    self._status = "completed" if rc == 0 else "failed"
+                status = "completed" if rc == 0 else "failed"
+                if self._process is process and self._status in ("stopping", "stopped"):
+                    status = "stopped"
+                if batch is not None:
+                    from src.local_agent_batches import update_status
+
+                    try:
+                        update_status(batch, status)
+                    except OSError:
+                        logger.exception("Could not save final local batch status")
+                if self._process is process:
+                    self._exit_code = rc
+                    self._status = status
             self._signal_new_data()
 
     def _signal_new_data(self) -> None:
@@ -633,7 +711,7 @@ def _login_context(request: Request, *, error: str = "", next_url: str = "/dashb
 
 @app.get("/", response_class=HTMLResponse)
 async def marketing_home(request: Request):
-    if getattr(request.state, "user", None):
+    if getattr(request.state, "user", None) or getattr(request.state, "local_open", False):
         return RedirectResponse("/dashboard", status_code=303)
     from src.public_site import landing_context
 
@@ -884,7 +962,9 @@ async def dashboard(request: Request):
     state = run_manager.get_state()
     from src.agent_fleet import FLEET
     from src.capacity import capacity_report, component_budget
+    from src.gv_accounts import public_accounts
 
+    FLEET.plan(public_accounts())
     return templates.TemplateResponse(request, "index.html", {
         "recent_logs": logs,
         "run_state": state,
@@ -897,8 +977,10 @@ async def dashboard(request: Request):
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, next: str = "/dashboard"):
-    from src.auth import ensure_bootstrap_admin, new_csrf_token, safe_next
+    from src.auth import ensure_bootstrap_admin, local_open_console, new_csrf_token, safe_next
 
+    if local_open_console(request):
+        return RedirectResponse("/dashboard", status_code=303)
     ensure_bootstrap_admin()
     if getattr(request.state, "user", None):
         return RedirectResponse(safe_next(next), status_code=303)
@@ -1019,7 +1101,11 @@ async def setup_admin(
 
 @app.post("/logout")
 async def logout(request: Request):
+    from src.auth import local_open_console
+
     request.session.clear()
+    if local_open_console(request):
+        return RedirectResponse("/dashboard", status_code=303)
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie("voxyrn_csrf", path="/")
     return response
@@ -1165,10 +1251,15 @@ async def admin_lines_page(request: Request):
     from src.capacity import configured_line_count, sustainable_lines
     from src.gv_lines import capacity_warning, line_plan
 
-    count = configured_line_count()
+    from src.capacity import armed_chrome_lines
+    from src.gv_lines import windows_line_plan
+
+    windows = windows_line_plan()
+    count = len(windows) if windows else armed_chrome_lines()
     return templates.TemplateResponse(request, "lines.html", {
-        "lines": line_plan(count),
+        "lines": windows or line_plan(count),
         "count": count,
+        "windows_lines": bool(windows),
         "sustainable": sustainable_lines(),
         "warning": capacity_warning(count),
         "users": list_public_users(),
@@ -1185,8 +1276,8 @@ async def admin_lines_set(request: Request):
         count = int(body.get("lines"))
     except (TypeError, ValueError):
         return JSONResponse(status_code=400, content={"ok": False, "error": "Enter a line count"})
-    if count < 1 or count > 7:
-        return JSONResponse(status_code=400, content={"ok": False, "error": "Lines must be from 1 to 7"})
+    if count < 1 or count > 8:
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Lines must be from 1 to 8"})
     count = set_line_count(count)
     from src.gv_lines import ensure_line_profiles
 
@@ -1509,9 +1600,14 @@ async def audio_page(request: Request):
 async def run_page(request: Request):
     cfg = _load_config()
     state = run_manager.get_state()
+    from src.gv_accounts import windows_chrome_lines
+
     return templates.TemplateResponse(request, "run.html", {
         "cfg": cfg,
         "run_state": state,
+        "chrome_lines": windows_chrome_lines(),
+        "local_agent_test_available": not getattr(sys, "frozen", False)
+        and resource_path("scripts", "local_peer_calls.py").is_file(),
     })
 
 
@@ -1955,9 +2051,10 @@ async def api_run_start(request: Request):
     if "live_listen_enabled" in body:
         listen_in = bool(body.get("live_listen_enabled"))
         _save_config({"live_listen_enabled": listen_in, "chrome_headless": headless})
-        from src.audio_setup import set_default_speaker_muted
+        if sys.platform != "win32":
+            from src.audio_setup import set_default_speaker_muted
 
-        set_default_speaker_muted(not listen_in)
+            set_default_speaker_muted(not listen_in)
     else:
         _save_config({"chrome_headless": headless})
 
@@ -1974,6 +2071,116 @@ async def api_run_start(request: Request):
 
     result = run_manager.start(args)
     return result
+
+
+@app.post("/api/run/local-agent-test")
+async def api_run_local_agent_test(request: Request):
+    from src.auth import can_dial
+    from src.gv_accounts import windows_chrome_lines
+
+    if not can_dial(getattr(request.state, "user", None)):
+        raise HTTPException(status_code=403, detail="Only an active user can start an agent test")
+    if getattr(sys, "frozen", False) or not resource_path("scripts", "local_peer_calls.py").is_file():
+        raise HTTPException(status_code=503, detail="The local agent test is unavailable in this installation")
+    body = await request.json()
+    profiles = body.get("profiles") if isinstance(body, dict) else None
+    if not isinstance(profiles, list) or not 1 <= len(profiles) <= 8 or any(not isinstance(name, str) for name in profiles):
+        raise HTTPException(status_code=400, detail="Select one to eight Chrome profiles")
+    profiles = [name.casefold() for name in profiles]
+    enabled = {row["profile_name"].casefold() for row in windows_chrome_lines()}
+    if len(set(profiles)) != len(profiles) or not set(profiles) <= enabled:
+        raise HTTPException(status_code=400, detail="Select distinct enabled Chrome profiles")
+    args = [
+        "--stages", str(len(profiles)), "--shared-test-callers", "--push-test-callers",
+    ]
+    if "contacts_file" not in body:
+        return run_manager.start([*args, "--agent-labels", *profiles], local_test=True)
+
+    from src.local_agent_batches import create_batch, update_status
+
+    filename = body["contacts_file"]
+    limit = body.get("limit", 10)
+    if not isinstance(filename, str) or not filename.strip() or type(limit) is not int or not 1 <= limit <= 500:
+        raise HTTPException(status_code=400, detail="Enter a contacts file and a limit from 1 to 500")
+    source = _resolve_contacts_path(filename.strip())
+    if source is None or not source.is_file() or source.suffix.lower() not in {".csv", ".xlsx", ".xls"}:
+        raise HTTPException(status_code=400, detail="Choose an existing CSV or Excel contacts file")
+    try:
+        batch = await asyncio.to_thread(create_batch, source, profiles, limit, request.state.user["username"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Could not prepare local agent workbook: %s", exc)
+        raise HTTPException(status_code=400, detail="Voxyrn could not read that contacts file") from exc
+    update_status(batch, "running")
+    response = run_manager.start([*args, "--batch-id", batch["id"], "--agent-labels", *profiles],
+                                 local_test=True, batch=batch)
+    if not response.get("ok"):
+        update_status(batch, "failed to start")
+    return {**response, "run_id": batch["id"], "counts": {p: len(rows) for p, rows in batch["assignments"].items()}}
+
+
+def _local_batch_for_user(run_id: str, user: dict) -> dict:
+    from src.local_agent_batches import read_batch
+
+    try:
+        batch = read_batch(run_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Local test run not found") from exc
+    if batch["owner"] != user.get("username") and user.get("role") != "admin":
+        raise HTTPException(status_code=404, detail="Local test run not found")
+    return batch
+
+
+@app.get("/api/run/local-agent-history")
+async def api_local_agent_history(request: Request):
+    from src.local_agent_batches import runs_dir
+
+    user = request.state.user
+    entries = []
+    paths = sorted(runs_dir().glob("*/manifest.json"), key=lambda p: p.parent.stat().st_mtime, reverse=True)
+    for path in paths:
+        try:
+            batch = _local_batch_for_user(path.parent.name, user)
+        except HTTPException:
+            continue
+        entries.append({key: batch[key] for key in ("id", "created_at", "file", "status")})
+        if len(entries) == 25:
+            break
+    return {"runs": entries}
+
+
+@app.get("/api/run/local-agent-history/{run_id}")
+async def api_local_agent_history_detail(request: Request, run_id: str):
+    from src.local_agent_batches import run_dir
+
+    batch = _local_batch_for_user(run_id, request.state.user)
+    for contacts in batch["assignments"].values():
+        for contact in contacts:
+            directory = run_dir(run_id) / contact["id"]
+            try:
+                result = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                result = {}
+            contact["status"] = result.get("status", "pending")
+            contact["reply_seconds"] = result.get("first_reply_seconds")
+            contact["recordings"] = [name for name in ("agent", "reply_received") if (directory / f"{name}.wav").is_file()]
+    return batch
+
+
+@app.get("/api/run/local-agent-history/{run_id}/{contact_id}/{track}")
+async def api_local_agent_recording(request: Request, run_id: str, contact_id: str, track: str):
+    from src.local_agent_batches import run_dir
+
+    batch = _local_batch_for_user(run_id, request.state.user)
+    if track not in {"agent", "reply_received"} or not any(
+        contact["id"] == contact_id for contacts in batch["assignments"].values() for contact in contacts
+    ):
+        raise HTTPException(status_code=404, detail="Local recording not found")
+    path = run_dir(run_id) / contact_id / f"{track}.wav"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Local recording not found")
+    return FileResponse(path, media_type="audio/wav", filename=path.name, content_disposition_type="inline")
 
 
 @app.post("/api/run/single-call")
@@ -2005,9 +2212,10 @@ async def api_run_single_call(request: Request):
     if "live_listen_enabled" in body:
         listen_in = bool(body.get("live_listen_enabled"))
         _save_config({"live_listen_enabled": listen_in, "chrome_headless": headless})
-        from src.audio_setup import set_default_speaker_muted
+        if sys.platform != "win32":
+            from src.audio_setup import set_default_speaker_muted
 
-        set_default_speaker_muted(not listen_in)
+            set_default_speaker_muted(not listen_in)
     else:
         _save_config({"chrome_headless": headless})
 
@@ -2062,7 +2270,8 @@ async def api_audio_listen_in_get():
         "enabled": enabled,
         "speakers_muted": muted,
         "note": (
-            "Recordings always save both sides. Listen-in only controls Speakers playback."
+            "Windows speaker playback stays active while the dialer is capturing from it."
+            if sys.platform == "win32" else "Listen-in controls speaker playback."
         ),
     }
 
@@ -2072,12 +2281,18 @@ async def api_audio_listen_in_set(request: Request):
     """
     Toggle Speakers listen-in for live calls.
     enabled=true → unmute Speakers so you can hear both sides
-    enabled=false → mute Speakers (silent dialing; recordings unchanged)
+    enabled=false → mute Speakers when playback can be changed safely
     """
     from src.audio_setup import get_default_speaker_muted, set_default_speaker_muted
 
     body = await request.json()
     enabled = bool(body.get("enabled", False))
+    if sys.platform == "win32" and not enabled and run_manager.is_running:
+        return {
+            "ok": False,
+            "enabled": True,
+            "message": "Speakers stay on during a dialer run so the agent can hear the caller.",
+        }
     ok = set_default_speaker_muted(not enabled)
     muted = get_default_speaker_muted()
     _save_config({"live_listen_enabled": enabled})
@@ -2088,7 +2303,7 @@ async def api_audio_listen_in_set(request: Request):
         "message": (
             "Listen-in ON — Speakers unmuted"
             if enabled
-            else "Listen-in OFF — Speakers muted (recordings still capture both sides)"
+            else "Listen-in OFF — Speakers muted"
         ),
     }
 
@@ -2109,6 +2324,7 @@ async def api_run_stream(request: Request, since: int = 0):
         while True:
             if await request.is_disconnected():
                 break
+            run_manager._new_data_event.clear()
             new_lines = run_manager.lines_since(index)
             state = run_manager.get_state()
             if new_lines:
@@ -2125,15 +2341,9 @@ async def api_run_stream(request: Request, since: int = 0):
                 yield f"data: {json.dumps({'done': True, 'state': state})}\n\n"
                 break
             # Wait for new data or timeout
-            run_manager._new_data_event.clear()
             try:
-                await asyncio.wait_for(
-                    asyncio.shield(asyncio.get_event_loop().run_in_executor(
-                        None, run_manager._new_data_event.wait
-                    )),
-                    timeout=1.0,
-                )
-            except (asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(run_manager._new_data_event.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
                 pass
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")

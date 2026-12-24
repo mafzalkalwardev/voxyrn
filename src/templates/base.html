@@ -210,7 +210,7 @@
       Dev: <a href="https://wa.me/923079670503" target="_blank">Muhammad Afzal</a><br>
       VOXYRN &mdash; v1.0
     </div>
-    {% if user %}
+    {% if user and not request.state.local_open %}
     <form method="post" action="/logout" style="margin-top:8px">
       <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}" />
       <button class="btn btn-ghost btn-sm" type="submit">Log out</button>

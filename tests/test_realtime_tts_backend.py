@@ -1,3 +1,4 @@
+import threading
 import wave
 
 import numpy as np
@@ -55,3 +56,27 @@ def test_local_piper_model_synthesizes_speech():
     assert data.size > 1000
     assert rate >= 16000
     assert float(np.max(np.abs(data))) > 0.01
+
+
+def test_stop_interrupts_the_current_output_stream(monkeypatch):
+    started = threading.Event()
+    interrupted = threading.Event()
+
+    def playback(data, rate, index, *, pulse_sink, stop_event):
+        started.set()
+        if stop_event.wait(timeout=2):
+            interrupted.set()
+
+    monkeypatch.setattr(realtime_tts, "_play_numpy_to_device", playback)
+    tts = realtime_tts.RealtimeTTS(device_index=0, engine="edge", use_cache=False)
+    monkeypatch.setattr(tts, "_play", lambda text: tts._emit(np.ones(480), 16000))
+    worker = tts.speak_async("Opening")
+    try:
+        assert started.wait(timeout=2)
+        assert tts.is_playing()
+        tts.stop()
+        assert interrupted.wait(timeout=1)
+    finally:
+        tts.stop()
+        worker.join(timeout=2)
+    assert not tts.is_playing()

@@ -62,22 +62,16 @@ def test_any_present_false_no_elements():
 
 def test_hangup_call_success():
     b = _make_browser()
-    mock_btn = MagicMock()
-    mock_btn.is_displayed.return_value = True
-
-    with patch("src.google_voice.WebDriverWait") as MockWait:
-        MockWait.return_value.until.return_value = mock_btn
+    with patch.object(b, "_click_first", return_value=True) as click:
         result = b.hangup_call()
 
     assert result is True
+    click.assert_called_once_with("hangup_button", timeout=8)
 
 
 def test_hangup_call_falls_back_to_escape():
     b = _make_browser()
-    from selenium.common.exceptions import TimeoutException
-
-    with patch("src.google_voice.WebDriverWait") as MockWait:
-        MockWait.return_value.until.side_effect = TimeoutException()
+    with patch.object(b, "_click_first", return_value=False):
         mock_body = MagicMock()
         b.driver.find_element.return_value = mock_body
         result = b.hangup_call()
