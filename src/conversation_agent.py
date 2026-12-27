@@ -149,7 +149,9 @@ class ConversationAgent:
         contact_phone: str = "",
         rate_limit_per_minute: int | None = None,
         backend: str = "groq",
+        live: bool = False,
     ):
+        self._live = live
         self._backend = (backend or "groq").strip().lower()
         if self._backend == "local":
             from src.local_llm import LocalChatClient
@@ -157,7 +159,7 @@ class ConversationAgent:
         else:
             if not api_key:
                 raise ValueError("api_key is required for ConversationAgent")
-            self._client = Groq(api_key=api_key)
+            self._client = Groq(api_key=api_key, **({"timeout": 1.1, "max_retries": 0} if live else {}))
         self.model = model
         self.agent_name = agent_name
         self.company_name = company_name
@@ -234,6 +236,23 @@ class ConversationAgent:
             self._script_ended = True
             return reply
 
+        normalized = " ".join(prospect_text.casefold().strip(" .!?,").split())
+        ending = normalized in {"bye", "goodbye", "good bye", "bye bye", "thanks bye", "thank you goodbye"}
+        if ending or (self.company_name and normalized in {"hello", "hallo", "hi", "hey", "hello hello", "alone"}):
+            if ending:
+                reply = "Goodbye."
+                self._script_ended = True
+            elif normalized == "alone":
+                reply = "Sorry, I didn't catch that. Could you repeat it?"
+            elif self._turn_count:
+                reply = "I'm here. Can you hear me?"
+            else:
+                reply = f"This is {self.agent_name} from {self.company_name}. Is now a good time?"
+            self._history.extend([{"role": "user", "content": prospect_text},
+                                  {"role": "assistant", "content": reply}])
+            self._turn_count += 1
+            return reply
+
         scripted = self._reply_from_script(prospect_text)
         if scripted is not None:
             scripted = maybe_override_ai_identity(prospect_text, scripted, self.company_name)
@@ -291,6 +310,8 @@ class ConversationAgent:
 
     def goodbye_line(self) -> str:
         """Short, warm closing line."""
+        if self._script_ended or self.state.interest_level == "DNC":
+            return ""
         return self._raw_complete(
             "Generate one brief, warm closing line to politely end the call. Under 15 words.",
             max_tokens=40,
@@ -420,6 +441,7 @@ class ConversationAgent:
                 temperature=temperature,
                 # top_p for tighter distribution on short answers
                 top_p=0.92,
+                **({"live_timeout": 1.1} if self._backend == "local" else {}),
             )
             self._llm_failures = 0
             return _clean_spoken_text(resp.choices[0].message.content)
@@ -438,6 +460,7 @@ class ConversationAgent:
                 ],
                 max_tokens=max_tokens,
                 temperature=0.75,
+                **({"live_timeout": 1.1} if self._backend == "local" else {}),
             )
             return _clean_spoken_text(resp.choices[0].message.content)
         except Exception as exc:
@@ -452,7 +475,7 @@ class ConversationAgent:
         return "Still with you. Say that one more time."
 
     def _chat_complete_with_backoff(self, **kwargs):
-        delays = (1.0, 2.0, 4.0)
+        delays = () if self._live else (1.0, 2.0, 4.0)
         last_exc: Exception | None = None
         for attempt in range(1, len(delays) + 2):
             try:

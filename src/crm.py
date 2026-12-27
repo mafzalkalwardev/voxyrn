@@ -71,6 +71,8 @@ CONNECTED_CALL_EXPORT_FIELDS = [
     "transcript_path",
     "recording_path",
     "ai_summary",
+    "profile_name",
+    "from_number",
 ]
 
 CARRIER_EXPORT_FIELDS = [
@@ -293,6 +295,8 @@ def _session_payload(session: CallSession) -> dict:
         "notes": list(session.notes),
         "transcript_path": str(session.transcript_path or ""),
         "recording_path": str(session.recording_path or ""),
+        "profile_name": session.profile_name,
+        "from_number": session.from_number,
     }
 
 
@@ -387,6 +391,8 @@ def _init_db(conn: sqlite3.Connection) -> None:
             follow_up_status TEXT DEFAULT '',
             storage_dir TEXT DEFAULT '',
             searchable_text TEXT DEFAULT '',
+            profile_name TEXT DEFAULT '',
+            from_number TEXT DEFAULT '',
             FOREIGN KEY(carrier_id) REFERENCES carriers(id) ON DELETE CASCADE
         );
 
@@ -445,6 +451,14 @@ def _init_db(conn: sqlite3.Connection) -> None:
         )
     except sqlite3.OperationalError as exc:
         logger.debug("SQLite FTS5 unavailable; falling back to LIKE search: %s", exc)
+    _ensure_column(conn, "connected_calls", "profile_name", "TEXT DEFAULT ''")
+    _ensure_column(conn, "connected_calls", "from_number", "TEXT DEFAULT ''")
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
 def _fts_available(conn: sqlite3.Connection) -> bool:
@@ -580,6 +594,8 @@ def _legacy_connected_calls() -> list[dict]:
             "recording_path": "",
             "recording_filename": "",
             "follow_up_status": lead.get("follow_up_status", ""),
+            "profile_name": call.get("profile", ""),
+            "from_number": call.get("from_number", ""),
         })
     result.reverse()
     return result
@@ -1016,8 +1032,8 @@ def finalize_call_session(
                     duration, transcript_path, transcript_filename, recording_path,
                     recording_filename, ai_summary, sentiment, close_probability,
                     urgency, pain_points, objections, follow_up_status, storage_dir,
-                    searchable_text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    searchable_text, profile_name, from_number
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     call_id,
@@ -1053,6 +1069,8 @@ def finalize_call_session(
                     _lead_value(lead, "follow_up_status"),
                     str(call_dir),
                     call_search,
+                    session.profile_name,
+                    session.from_number,
                 ),
             )
             _index_document(conn, "connected_call", call_id, carrier_id, call_search)
@@ -1534,11 +1552,21 @@ def export_carriers_csv(rows: Optional[list[dict]] = None) -> str:
 
 
 def recording_path_for_call(call_id: str) -> Optional[Path]:
+    clean_id = _clean(call_id)
+    if clean_id.startswith("file-"):
+        stem = Path(clean_id[5:]).name
+        path = RECORDINGS_DIR / f"{stem}.wav"
+        return path if path.exists() else None
     with _connect() as conn:
         row = conn.execute(
             "SELECT recording_path FROM connected_calls WHERE id=?",
-            (_clean(call_id),),
+            (clean_id,),
         ).fetchone()
+        if not row or not row["recording_path"]:
+            row = conn.execute(
+                "SELECT recording_path FROM call_artifacts WHERE id=?",
+                (clean_id,),
+            ).fetchone()
     if not row or not row["recording_path"]:
         return None
     path = Path(row["recording_path"])
@@ -1557,11 +1585,17 @@ def get_transcript_text(filename: str) -> str:
     candidates = [
         TRANSCRIPTS_DIR / safe,
         CONNECTED_CALLS_DIR / safe,
+        VOICEMAIL_CALLS_DIR / safe,
+        FAILED_CALLS_DIR / safe,
     ]
     with _connect() as conn:
         rows = conn.execute(
             "SELECT transcript_path FROM connected_calls WHERE transcript_filename=? OR id=?",
             (safe, _clean(filename)),
+        ).fetchall()
+        rows += conn.execute(
+            "SELECT transcript_path FROM call_artifacts WHERE id=? OR transcript_path LIKE ?",
+            (_clean(filename), f"%{safe}"),
         ).fetchall()
         candidates.extend(Path(r["transcript_path"]) for r in rows if r["transcript_path"])
     for path in candidates:
@@ -1573,14 +1607,145 @@ def get_transcript_text(filename: str) -> str:
     return ""
 
 
+def _origin_from_metadata(metadata_json: str) -> tuple[str, str, str]:
+    try:
+        payload = json.loads(metadata_json or "{}")
+    except Exception:
+        return "", "", ""
+    session = payload.get("session") or {}
+    return (
+        str(session.get("profile_name") or ""),
+        str(session.get("from_number") or ""),
+        str(session.get("recording_path") or ""),
+    )
+
+
+def _public_artifact(row: sqlite3.Row | dict, connected: Optional[dict] = None) -> dict:
+    data = dict(connected or {})
+    artifact = dict(row)
+    for key, value in artifact.items():
+        if value not in (None, "") or key not in data:
+            data[key] = value
+    profile, from_number, _original = _origin_from_metadata(str(artifact.get("metadata_json") or ""))
+    data["profile_name"] = data.get("profile_name") or profile
+    data["from_number"] = data.get("from_number") or from_number
+    data["name"] = data.get("contact_name") or data.get("carrier_name") or data.get("name") or ""
+    data["carrier_name"] = data.get("carrier_name") or data["name"]
+    data["follow_up_status"] = (
+        data.get("follow_up_status") or data.get("outcome") or data.get("call_type") or ""
+    )
+    data["interested_status"] = data.get("interested_status") or data["follow_up_status"]
+    data["ai_summary"] = data.get("ai_summary") or ""
+    data["connected_duration_s"] = data.get("duration", data.get("connected_duration_s", ""))
+    data["connected_duration"] = _format_duration(data.get("duration"))
+    transcript = data.get("transcript_path") or data.get("transcript_file") or ""
+    data["transcript_file"] = transcript
+    data["transcript_filename"] = Path(transcript).name if transcript else data.get("transcript_filename", "")
+    return data
+
+
+def _orphan_recordings(seen_paths: set[str], seen_names: set[str]) -> list[dict]:
+    rows: list[dict] = []
+    if not RECORDINGS_DIR.exists():
+        return rows
+    for path in sorted(RECORDINGS_DIR.glob("*.wav"), key=lambda item: item.stat().st_mtime, reverse=True):
+        resolved = str(path.resolve())
+        if resolved in seen_paths or path.name in seen_names:
+            continue
+        parts = path.stem.split("_")
+        profile = ""
+        phone = ""
+        stamp = path.stem
+        if len(parts) >= 4 and parts[0].startswith("gv"):
+            profile = parts[0]
+            phone = parts[1]
+            stamp = "_".join(parts[2:])
+        elif len(parts) >= 3:
+            phone = parts[0]
+            stamp = "_".join(parts[1:])
+        rows.append({
+            "id": f"file-{path.stem}",
+            "timestamp": stamp,
+            "phone": phone,
+            "name": "",
+            "carrier_name": "",
+            "company_name": "",
+            "profile_name": profile,
+            "from_number": "",
+            "recording_path": str(path),
+            "outcome": "",
+            "call_type": "saved",
+            "follow_up_status": "Saved recording",
+            "ai_summary": "",
+        })
+    return rows
+
+
 def get_recent_call_artifacts(limit: int = 100) -> list[dict]:
-    """Connected-call rows for the recordings page."""
-    return get_connected_calls()[: max(0, int(limit))]
+    """Saved call recordings, including voicemail and failed calls."""
+    rows: list[dict] = []
+    seen_paths: set[str] = set()
+    seen_names: set[str] = set()
+    with _connect() as conn:
+        artifacts = conn.execute(
+            "SELECT * FROM call_artifacts ORDER BY timestamp DESC"
+        ).fetchall()
+        connected = {
+            row["id"]: _public_call(row)
+            for row in conn.execute("SELECT * FROM connected_calls").fetchall()
+        }
+    for artifact in artifacts:
+        item = _public_artifact(artifact, connected.get(artifact["id"]))
+        recording = Path(item.get("recording_path") or "")
+        if item.get("recording_path"):
+            try:
+                if recording.exists():
+                    seen_paths.add(str(recording.resolve()))
+                    seen_names.add(recording.name)
+            except Exception:
+                pass
+        _profile, _from, original = _origin_from_metadata(str(artifact["metadata_json"] or ""))
+        if original:
+            original_path = Path(original)
+            seen_names.add(original_path.name)
+            try:
+                if original_path.exists():
+                    seen_paths.add(str(original_path.resolve()))
+            except Exception:
+                pass
+        if item.get("recording_path"):
+            rows.append(item)
+    rows.extend(_orphan_recordings(seen_paths, seen_names))
+    return rows[: max(0, int(limit))]
 
 
 def get_call_for_ui(call_id: str) -> Optional[dict]:
-    """One connected call for the recording viewer."""
-    return get_connected_call(call_id)
+    """One saved call for the recording viewer."""
+    clean_id = _clean(call_id)
+    connected = get_connected_call(clean_id)
+    if connected:
+        if not connected.get("profile_name") or not connected.get("from_number"):
+            with _connect() as conn:
+                artifact = conn.execute(
+                    "SELECT metadata_json FROM call_artifacts WHERE id=?",
+                    (clean_id,),
+                ).fetchone()
+            if artifact:
+                profile, from_number, _original = _origin_from_metadata(artifact["metadata_json"] or "")
+                connected["profile_name"] = connected.get("profile_name") or profile
+                connected["from_number"] = connected.get("from_number") or from_number
+        return connected
+    if clean_id.startswith("file-"):
+        for row in _orphan_recordings(set(), set()):
+            if row["id"] == clean_id:
+                return row
+        return None
+    with _connect() as conn:
+        artifact = conn.execute(
+            "SELECT * FROM call_artifacts WHERE id=?",
+            (clean_id,),
+        ).fetchone()
+    return _public_artifact(artifact) if artifact else None
 
 
 def carrier_stats(profiles: list[dict]) -> dict:

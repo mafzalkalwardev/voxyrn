@@ -124,6 +124,8 @@ def test_custom_script_saves_and_indus_templates_stay_out(tmp_path, monkeypatch)
 
 
 def test_fleet_admits_only_the_main_line(monkeypatch):
+    # Exercise the virtual-sink configuration independently of saved Windows accounts.
+    monkeypatch.setattr("src.gv_lines.windows_line_plan", lambda: [])
     monkeypatch.setenv("MAX_AGENTS", "4")
     monkeypatch.setenv("VOXYRN_CPU_COUNT", "4")
     monkeypatch.setenv("VOXYRN_RESERVED_CORES", "1")

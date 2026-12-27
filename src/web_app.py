@@ -306,7 +306,7 @@ _CONFIG_KEYS = [
     "human_audio_timeout_seconds", "answer_confirm_polls",
     "min_ring_seconds", "max_ring_seconds", "voicemail_detect_seconds",
     "vad_silence_frames", "vad_speech_frames", "stt_retry_count",
-    "tts_warmup", "call_cooldown_seconds",
+    "divide_contacts", "tts_warmup", "call_cooldown_seconds",
     "silence_does_not_end_call", "use_stt_context", "max_silence_seconds",
     "llm_model_realtime", "llm_model_batch", "listen_after_tts_delay_ms",
     "use_thinking_fillers", "filler_probability", "stream_llm_replies",
@@ -368,6 +368,7 @@ def _load_config() -> dict:
             "vad_silence_frames": cfg.vad_silence_frames,
             "vad_speech_frames": cfg.vad_speech_frames,
             "stt_retry_count": cfg.stt_retry_count,
+            "divide_contacts": cfg.divide_contacts,
             "tts_warmup": cfg.tts_warmup,
             "silence_does_not_end_call": get_cfg("silence_does_not_end_call", False),
             "use_stt_context": get_cfg("use_stt_context", True),
@@ -618,15 +619,15 @@ def _get_contacts_preview(contacts_file: Optional[str] = None) -> dict:
     if not p.exists():
         return {"rows": [], "total": 0, "error": f"File not found: {p.name}"}
     try:
-        from src.contacts_index import get_total_count, query_contacts
-        from src.call_intelligence import enrich_contact_row, intelligence_stats
+        from src.contacts import load_contact_sheet
+        from src.call_intelligence import intelligence_stats
 
-        total = get_total_count(p)
-        page_data = query_contacts(p, page=1, per_page=15, ensure_index=False)
+        sheet = load_contact_sheet(p)
         stats = intelligence_stats()
         return {
-            "rows": [enrich_contact_row(c) for c in page_data["rows"]],
-            "total": total,
+            "rows": sheet["rows"][:15],
+            "columns": sheet["columns"],
+            "total": sheet["total"],
             "error": None,
             "intelligence": stats,
         }
@@ -1477,10 +1478,10 @@ def _contacts_list_payload(
             "end": 0,
             "per_page": per_page,
         }
-    from src.contacts_index import query_contacts
+    from src.contacts import query_contact_sheet
     from src.call_intelligence import enrich_contact_row, intelligence_stats
 
-    page_data = query_contacts(p, page=page, per_page=per_page, query=q)
+    page_data = query_contact_sheet(p, query=q)
     rows = [enrich_contact_row(c) for c in page_data["rows"]]
     if hide_blocked:
         rows = [r for r in rows if r.get("intel_status") not in ("blocked", "dnc")]
@@ -1756,7 +1757,7 @@ async def api_save_settings(request: Request):
                 pass
     for f in (
         "wait_for_human_audio", "tts_warmup", "tts_allow_sapi_fallback",
-        "force_requested_slots",
+        "divide_contacts", "force_requested_slots",
         "allow_shared_audio_routes",
         "chrome_headless",
         "auto_audio_setup",

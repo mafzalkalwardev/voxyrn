@@ -151,7 +151,7 @@ class ConversationLoop:
         self._session: Optional[CallSession] = None
         self._transcript_lock = threading.Lock()
         self._recording_lock = threading.Lock()
-        self._recording_segments: list[tuple[int, np.ndarray]] = []
+        self._recording_segments: list[tuple[int, np.ndarray, int]] = []
         self._recording_start_monotonic = 0.0
         self._recording_open = False
 
@@ -686,7 +686,7 @@ class ConversationLoop:
                 self._opening_pcm_at = time.monotonic()
             elif self._tts_label == "reply" and not self._reply_pcm_at:
                 self._reply_pcm_at = time.monotonic()
-        self._record_audio_segment(audio, samplerate, offset_seconds=None)
+        self._record_audio_segment(audio, samplerate, offset_seconds=None, channel=1)
 
     def _record_audio_segment(
         self,
@@ -694,6 +694,7 @@ class ConversationLoop:
         samplerate: int,
         *,
         offset_seconds: Optional[float],
+        channel: int = 0,
     ) -> None:
         try:
             mono = np.asarray(audio, dtype=np.float32)
@@ -709,7 +710,7 @@ class ConversationLoop:
                 if offset_seconds is None:
                     offset_seconds = time.monotonic() - self._recording_start_monotonic
                 start_sample = max(0, int(round(offset_seconds * _SAMPLERATE)))
-                self._recording_segments.append((start_sample, mono))
+                self._recording_segments.append((start_sample, mono, channel))
         except Exception as exc:
             logger.debug("[RECORDING] frame skipped: %s", exc)
 
@@ -722,10 +723,15 @@ class ConversationLoop:
         if not recording_path:
             return
         try:
-            mixed = _mix_recording_segments(segments)
+            # Left is inbound audio, right is the synthesized agent voice.
+            length = max((start + len(data) for start, data, _ in segments), default=0)
+            mixed = np.zeros((length, 2), dtype=np.float32)
+            for channel in (0, 1):
+                track = _mix_recording_segments([(t, a) for t, a, c in segments if c == channel])
+                mixed[:len(track), channel] = track
             pcm = (np.clip(mixed, -1.0, 1.0) * 32767).astype(np.int16)
             with wave.open(str(recording_path), "wb") as wf:
-                wf.setnchannels(1)
+                wf.setnchannels(2)
                 wf.setsampwidth(2)
                 wf.setframerate(_SAMPLERATE)
                 wf.writeframes(pcm.tobytes())
@@ -817,7 +823,7 @@ class ConversationLoop:
                 rms = float(gate["rms"])
             except Exception:
                 rms = float(np.sqrt(np.mean(frame.astype(np.float64) ** 2)))
-                gate = {"barge_in": False, "first_turn": "wait", "ringback": "idle"}
+                gate = {"barge_in": speaking and rms >= max(0.012, threshold * 2), "first_turn": "wait", "ringback": "idle"}
             self._last_capture_rms = rms
             self._rust_first_turn = str(gate.get("first_turn") or "wait")
             self._rust_ringback = str(gate.get("ringback") or "idle")
@@ -836,6 +842,13 @@ class ConversationLoop:
                     threshold,
                 )
                 self._barge_in.set()
+                with self._recording_lock:
+                    cutoff = int((now - self._recording_start_monotonic) * _SAMPLERATE)
+                    for i in range(len(self._recording_segments) - 1, -1, -1):
+                        start, samples, channel = self._recording_segments[i]
+                        if channel == 1:
+                            self._recording_segments[i] = start, samples[:max(0, cutoff - start)], channel
+                            break
                 self._capture_suppress_until = 0.0
                 self.tts.stop()
                 self._answer_confirmed.set()
@@ -1307,6 +1320,24 @@ class ConversationLoop:
         finally:
             turn.transcript.set_result(transcript)
 
+    def _stop_on_carrier_failure(self, transcript: str) -> bool:
+        text = self._normalize_text_for_similarity(transcript)
+        import re
+        failure = re.match(
+            r"^(?:we re sorry |sorry |we are sorry )?(?:we (?:could not|cannot|can t) complete your (?:call|coal)|"
+            r"your call (?:cannot|can not|could not) be completed|"
+            r"the number you (?:have )?(?:dialed|reached) (?:is not in service|has been disconnected))\b", text
+        )
+        menu = re.search(r"\b(?:press|dial) (?:one|two|zero|1|2|0) (?:for|to)\b|"
+                         r"\bfor (?:sales|support|english|service) press (?:one|two|1|2)\b|"
+                         r"\bplease (?:listen carefully as our menu|enter your extension)\b", text)
+        if not failure and not menu:
+            return False
+        if self._session and not self._session.is_terminal():
+            self._session.transition(CallState.FAILED, "automated menu" if menu else "carrier could not complete call")
+        self.stop()
+        return True
+
     def _early_voicemail_stt_worker(self, audio: np.ndarray) -> str:
         if self._voicemail_detected or self._stop_event.is_set():
             return ""
@@ -1318,6 +1349,9 @@ class ConversationLoop:
         if not transcript or self._voicemail_detected or self._stop_event.is_set():
             return ""
         if self._is_tony_echo_transcript(transcript):
+            return ""
+        if self._stop_on_carrier_failure(transcript):
+            self._write_transcript("Carrier", transcript)
             return ""
         logger.info("[VM] early STT during opening: %s", transcript)
         self._vm_latest_transcript = transcript
@@ -1479,7 +1513,7 @@ class ConversationLoop:
                 continue
             if (
                 isinstance(turn, _OpeningTurn) and self._opening_pcm_at
-                and self._normalize_text_for_similarity(transcript) in {"hi", "hello", "hello hello", "hey"}
+                and self._normalize_text_for_similarity(transcript) in {"hi", "hello", "hallo", "hello hello", "hey"}
             ):
                 self._set_state(STATE_LISTENING, "opening already answered pickup greeting")
                 continue
@@ -1493,6 +1527,9 @@ class ConversationLoop:
                 self._set_state(STATE_LISTENING, "suppressed tony echo")
                 continue
 
+            if self._stop_on_carrier_failure(transcript):
+                self._write_transcript("Carrier", transcript)
+                return
             self._last_stt_text = transcript
             if not self._first_stt_at:
                 if not isinstance(turn, _OpeningTurn):
@@ -1536,12 +1573,13 @@ class ConversationLoop:
             self._set_state(STATE_THINKING, "generating LLM reply")
             think_started = time.perf_counter()
             first_audio_ms: float | None = None
+            self._barge_in.clear()
             if self._stream_llm_replies and hasattr(self.agent, "respond_to_streaming"):
                 spoken_parts: list[str] = []
 
                 def _on_clause(clause: str) -> None:
                     nonlocal first_audio_ms
-                    if self._stop_event.is_set() or not clause.strip():
+                    if self._stop_event.is_set() or self._barge_in.is_set() or not clause.strip():
                         return
                     spoken_parts.append(clause)
                     self._write_transcript("Tony", clause)

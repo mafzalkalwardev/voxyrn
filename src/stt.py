@@ -316,12 +316,16 @@ class LocalZipformerSTT:
         samples = samples[:int(samplerate * _MAX_DURATION_S)]
         if self._recognizer is None:
             self.warm()
+        if np.ptp(samples) < 1e-5:
+            self.last_empty_reason = "no speech above noise floor"
+            return ""
         stream = self._recognizer.create_stream()
         stream.accept_waveform(samplerate, _condition_stt_audio(samples))
         self._recognizer.decode_stream(stream)
         text = stream.result.text.strip().lower()
-        if not text:
-            self.last_empty_reason = "local Zipformer returned no text"
+        if not text or _is_garbage_transcript(text):
+            self.last_empty_reason = "local Zipformer returned empty or repetitive text"
+            return ""
         return text
 
 

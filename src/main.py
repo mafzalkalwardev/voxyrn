@@ -326,10 +326,25 @@ def _run_call(
     screening_purpose_text: str = "",
     groq_max_retries_per_minute: int = 60,
     isolated_diagnostics: bool = False,
+    profile_name: str = "",
+    from_number: str = "",
 ) -> str | None:
     phone = contact["phone"]
     name = contact["name"]
-    session = CallSession(phone=phone, contact_name=name)
+    originating_number = from_number or callback_number
+    if not originating_number and profile_name:
+        try:
+            from src.gv_accounts import callback_number_for_profile
+
+            originating_number = callback_number_for_profile(profile_name)
+        except Exception:
+            originating_number = ""
+    session = CallSession(
+        phone=phone,
+        contact_name=name,
+        profile_name=profile_name,
+        from_number=originating_number,
+    )
     publish_live_call(
         phase="preparing",
         phone=phone,
@@ -1168,9 +1183,15 @@ def _run_realtime_loop(
     # Build transcript path: logs/transcripts/<phone>_<timestamp>.txt
     # The logs/ directory is git-ignored; transcripts are never committed.
     transcript_ts = time.strftime("%Y%m%d_%H%M%S")
-    safe_phone = session.phone.replace("+", "").replace(" ", "")
-    transcript_path = BASE_DIR / "logs" / "transcripts" / f"{safe_phone}_{transcript_ts}.txt"
-    recording_path = BASE_DIR / "logs" / "recordings" / f"{safe_phone}_{transcript_ts}.wav"
+    safe_phone = "".join(ch for ch in (session.phone or "") if ch.isdigit()) or "unknown"
+    safe_profile = "".join(
+        ch for ch in (session.profile_name or "") if ch.isalnum() or ch in "-_"
+    )
+    artifact_stem = (
+        f"{safe_profile}_{safe_phone}_{transcript_ts}" if safe_profile else f"{safe_phone}_{transcript_ts}"
+    )
+    transcript_path = BASE_DIR / "logs" / "transcripts" / f"{artifact_stem}.txt"
+    recording_path = BASE_DIR / "logs" / "recordings" / f"{artifact_stem}.wav"
     session.transcript_path = transcript_path
     session.recording_path = recording_path
 
@@ -1211,6 +1232,7 @@ def _run_realtime_loop(
             callback_number=callback_number,
             contact_name=contact_name,
             contact_phone=session.phone,
+            live=True,
             rate_limit_per_minute=groq_max_retries_per_minute,
             backend=cfg.llm_backend,
         )
@@ -1314,7 +1336,7 @@ def _run_realtime_loop(
             if browser.is_call_active():
                 browser.hangup_call()
             return
-        if session.state == CallState.FAILED:
+        if session.state in (CallState.FAILED, CallState.ENDED):
             if browser.is_call_active():
                 browser.hangup_call()
             return
@@ -1757,6 +1779,8 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
             voicemail_detect_seconds=getattr(cfg, "voicemail_detect_seconds", 15.0),
             tts_warmup=cfg.tts_warmup,
             listen_after_tts_delay_ms=cfg.listen_after_tts_delay_ms,
+            profile_name=profile_name,
+            from_number=callback_number,
         )
     finally:
         browser.close()
@@ -1877,10 +1901,12 @@ def _run_parallel_live_batch(
             capture_device=context["capture_device"],
             isolated_diagnostics=use_browser_audio,
         )
-        if use_browser_audio and not (args.callback_number or cfg.callback_number):
-            from src.gv_accounts import callback_number_for_profile
+        from src.gv_accounts import callback_number_for_profile
 
-            kwargs["callback_number"] = callback_number_for_profile(slot.profile_name)
+        kwargs["profile_name"] = slot.profile_name
+        kwargs["from_number"] = callback_number_for_profile(slot.profile_name)
+        if use_browser_audio and not (args.callback_number or cfg.callback_number):
+            kwargs["callback_number"] = kwargs["from_number"]
         completed_phone = None
         for attempt in range(2):
             try:
@@ -1939,10 +1965,18 @@ def _run_parallel_live_batch(
     )
     scheduler.run(
         indexed_contacts,
+        divide_contacts=cfg.divide_contacts,
         context_factory=context_factory,
         process_item=process_item,
         context_close=context_close,
     )
+
+
+def _validate_live_identity(agent: str, company: str) -> None:
+    if (agent or "").strip().casefold() in {"", "agent", "the agent"} or (
+        company or ""
+    ).strip().casefold() in {"", "our company"}:
+        raise SystemExit("Set the agent and company names in Settings before live calling.")
 
 
 def main() -> None:
@@ -2008,6 +2042,8 @@ def main() -> None:
 
     from src.linux_audio import map_windows_audio_name
 
+    if not args.dry_run:
+        _validate_live_identity(args.agent_name or cfg.agent_name, args.company_name or cfg.company_name)
     contact_path = Path(args.contacts or cfg.contacts_file)
     profile_name = args.profile or cfg.profile_name
     loopback_device = map_windows_audio_name(
@@ -2255,6 +2291,8 @@ def main() -> None:
                 silence_does_not_end_call=cfg.silence_does_not_end_call,
                 use_stt_context=cfg.use_stt_context,
                 max_silence_seconds=cfg.max_silence_seconds,
+                profile_name=profile_name,
+                from_number=callback_number,
             )
         logger.info("Dry run complete. Audio files in %s/", output_dir)
         return
@@ -2310,6 +2348,8 @@ def main() -> None:
         voicemail_greeting_frames_required=cfg.voicemail_greeting_frames_required,
         screening_purpose_text=cfg.screening_purpose_text,
         groq_max_retries_per_minute=_scaled_groq_rate_limit(cfg),
+        profile_name=profile_name,
+        from_number=callback_number,
     )
 
     from src.parallel_dialer import build_parallel_slots

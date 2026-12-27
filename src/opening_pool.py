@@ -33,11 +33,11 @@ def pick_opening(
     if avoid_text and line.strip() == avoid_text.strip():
         line = openings[(idx + 1) % len(openings)]
 
-    # Only use an LLM line when it clearly names the company (keeps brand on video).
+    # Preserve the configured identity even if the generated line omits it.
     if llm_line and llm_line.strip():
         cleaned = llm_line.strip()
-        company_token = (company_name or "").split()[0].lower() if company_name else ""
-        if company_token and company_token in cleaned.lower():
+        names = (agent_name.strip(), company_name.strip())
+        if all(name and name.casefold() in cleaned.casefold() for name in names):
             if not avoid_text or cleaned != avoid_text.strip():
                 return cleaned
     return line

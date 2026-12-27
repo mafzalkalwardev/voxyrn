@@ -7,7 +7,7 @@
 <div class="page-header">
   <div class="page-header-left">
     <h2 class="page-title">Recordings</h2>
-    <p class="page-sub">Both sides are always saved under logs/recordings — use Listen-in in the top bar only when you want live Speakers playback.</p>
+    <p class="page-sub">Every saved call recording, including voicemail and failed attempts, with the profile and originating number that placed the call.</p>
   </div>
   <div class="quick-actions">
     <a href="/connected-calls" class="btn btn-secondary btn-sm">Connected Calls</a>
@@ -17,12 +17,12 @@
 
 <div class="panel">
   <div class="panel-header">
-    <h3 class="panel-title">Connected Calls</h3>
+    <h3 class="panel-title">Saved Recordings</h3>
     <div style="margin-top:.25rem;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
       <a class="link-muted" href="/recordings">All</a>
     </div>
     <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-      <input id="recordingsSearch" class="log-filter-input" type="text" placeholder="Search by company / phone / email / Contact..." oninput="filterRecordings()" />
+      <input id="recordingsSearch" class="log-filter-input" type="text" placeholder="Search by company, phone, profile, originating number..." oninput="filterRecordings()" />
     </div>
   </div>
 
@@ -34,7 +34,8 @@
           <th>Time</th>
           <th>Contact</th>
           <th>Phone</th>
-          <th>Truck</th>
+          <th>Profile</th>
+          <th>From</th>
           <th>Status</th>
           <th>Audio</th>
           <th>Summary</th>
@@ -42,15 +43,16 @@
       </thead>
       <tbody>
         {% for call in calls %}
-        <tr data-search="{{ (call.company_name ~ ' ' ~ call.carrier_name ~ ' ' ~ call.name ~ ' ' ~ call.phone ~ ' ' ~ call.email ~ ' ' ~ call.preferred_lanes ~ ' ' ~ call.ai_summary) | lower }}">
+        <tr data-search="{{ (call.company_name ~ ' ' ~ call.carrier_name ~ ' ' ~ call.name ~ ' ' ~ call.phone ~ ' ' ~ call.profile_name ~ ' ' ~ call.from_number ~ ' ' ~ call.email ~ ' ' ~ call.preferred_lanes ~ ' ' ~ call.ai_summary) | lower }}">
           <td class="td-mono td-nowrap">{{ call.timestamp }}</td>
           <td>
             <strong>{{ call.company_name or call.carrier_name or call.name or '-' }}</strong>
             <div class="text-muted">{{ call.email or '-' }}</div>
           </td>
           <td class="td-mono">{{ call.phone or '-' }}</td>
-          <td>{{ call.truck_type or '-' }}{% if call.truck_length %}<br><span class="text-muted">{{ call.truck_length }}</span>{% endif %}</td>
-          <td><span class="badge badge--blue">{{ call.follow_up_status or call.interested_status or call.interested or 'Open' }}</span></td>
+          <td>{{ call.profile_name or '—' }}</td>
+          <td class="td-mono">{{ call.from_number or '—' }}</td>
+          <td><span class="badge badge--blue">{{ call.follow_up_status or call.interested_status or call.interested or call.outcome or 'Open' }}</span></td>
           <td>
             {% if call.recording_path %}
               <a class="link-muted" href="/recordings/{{ call.id }}" style="margin-right:.5rem">View</a>
@@ -71,7 +73,7 @@
   {% else %}
   <div class="empty-state">
     <span class="empty-state-icon">🎧</span>
-    No attended-call recordings found yet.
+    No saved recordings found yet.
   </div>
   {% endif %}
 </div>

@@ -45,6 +45,8 @@ class CallSession:
     transcript_path: Optional[Path] = None
     recording_path: Optional[Path] = None
     voicemail_beep_heard: bool = False
+    profile_name: str = ""
+    from_number: str = ""
 
     def transition(self, new_state: CallState, note: str = "") -> None:
         allowed = _ALLOWED.get(self.state, set())
@@ -97,4 +99,6 @@ class CallSession:
             "notes": "; ".join(self.notes),
             "transcript_path": str(self.transcript_path) if self.transcript_path else "",
             "recording_path": str(self.recording_path) if self.recording_path else "",
+            "profile_name": self.profile_name,
+            "from_number": self.from_number,
         }

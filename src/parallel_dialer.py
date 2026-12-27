@@ -86,7 +86,7 @@ def build_parallel_slots(
 
 
 class ParallelDialer:
-    """Run one persistent worker per slot against a shared contact queue."""
+    """Run one persistent worker per slot with shared or preassigned contacts."""
 
     def __init__(
         self,
@@ -107,19 +107,20 @@ class ParallelDialer:
         self,
         items: Iterable[tuple[int, Any]],
         *,
+        divide_contacts: bool = False,
         context_factory: Callable[[ParallelSlotConfig], Any],
         process_item: Callable[[ParallelSlotConfig, Any, int, Any], Any],
         context_close: Callable[[ParallelSlotConfig, Any], None],
     ) -> list[Any]:
-        work: queue.Queue[tuple[int, Any]] = queue.Queue()
-        for index, item in items:
-            work.put((index, item))
+        queues = [queue.Queue() for _ in range(len(self.slots) if divide_contacts else 1)]
+        for position, entry in enumerate(items):
+            queues[position % len(queues)].put(entry)
 
         results: list[Any] = []
         errors: list[BaseException] = []
         result_lock = threading.Lock()
 
-        def slot_worker(slot: ParallelSlotConfig) -> None:
+        def slot_worker(slot: ParallelSlotConfig, work: queue.Queue) -> None:
             context = None
             crashes = 0
             try:
@@ -168,11 +169,12 @@ class ParallelDialer:
         threads = [
             threading.Thread(
                 target=slot_worker,
-                args=(slot,),
+                args=(slot, queues[position % len(queues)]),
                 daemon=True,
                 name=f"DialSlot-{slot.slot_id + 1}",
             )
-            for slot in self.slots
+            for position, slot in enumerate(self.slots)
+            if not divide_contacts or not queues[position].empty()
         ]
         for thread in threads:
             thread.start()

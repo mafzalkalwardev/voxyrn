@@ -32,29 +32,53 @@ from src.realtime_tts import RealtimeTTS, save_tts_wav
 from src.stt import LocalWhisperSTT, create_local_stt
 
 
+def _receiver_answered(browser: GoogleVoiceBrowser) -> bool:
+    """Hold/Mute stay visible but disabled while a call is still ringing."""
+    try:
+        return bool(browser.driver.execute_script(
+            """
+            return [...document.querySelectorAll('button')].some(button => {
+              const aria = (button.getAttribute('aria-label') || '').toLowerCase();
+              const rect = button.getBoundingClientRect();
+              const disabled = button.disabled || button.getAttribute('aria-disabled') === 'true';
+              return rect.width > 8 && rect.height > 8 && !disabled
+                && (aria.includes('hold call') || aria.includes('mute call') || aria.includes('transfer'));
+            });
+            """
+        ))
+    except WebDriverException:
+        return False
+
+
 def answer(browser: GoogleVoiceBrowser, deadline: float) -> bool:
-    selectors = (
-        "button[aria-label*='Answer call' i]", "button[aria-label='Answer' i]",
-        "button[aria-label*='Accept call' i]", "button[aria-label='Accept' i]",
-        "button[data-tooltip*='Answer' i]", "gv-icon-button[aria-label*='answer' i]",
-        "[role='button'][aria-label*='answer call' i]",
-    )
+    """Answer a ringing Google Voice call, including suspected-spam incoming UI."""
     clicked = False
     while time.monotonic() < deadline:
         try:
-            if clicked and browser._active_call_surface_present():
+            if clicked and _receiver_answered(browser):
                 return True
-            for selector in selectors:
-                button = next((item for item in browser.driver.find_elements("css selector", selector)
-                               if item.is_displayed() and item.is_enabled()), None)
-                if button is not None:
-                    _js_click(browser.driver, button)
-                    clicked = True
-                    break
+            clicked_now = browser.driver.execute_script(
+                """
+                const wanted = ['answer call', 'answer', 'accept call', 'accept', 'pick up'];
+                const nodes = [...document.querySelectorAll('button,[role="button"],gv-icon-button')];
+                for (const el of nodes) {
+                  const aria = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('data-tooltip') || '')).trim().toLowerCase();
+                  const rect = el.getBoundingClientRect();
+                  if (rect.width < 8 || rect.height < 8 || el.disabled) continue;
+                  if (wanted.some(label => aria === label || aria.includes('answer call') || aria.includes('accept call'))) {
+                    el.click();
+                    return aria || 'answer';
+                  }
+                }
+                return '';
+                """
+            )
+            if clicked_now:
+                clicked = True
         except WebDriverException:
             pass
         time.sleep(0.25)
-    return False
+    return bool(clicked and _receiver_answered(browser))
 
 
 def play_and_receive(sender, receiver, clip: Path, recording: Path, stt: LocalWhisperSTT) -> dict:
@@ -221,6 +245,9 @@ def main() -> int:
         print(f"Browser audio isolation passed for {len(profiles)} profiles. Evidence: {report}", flush=True)
         if not args.dial:
             return 0
+        for browser in browsers.values():
+            browser.driver.get("https://voice.google.com/u/0/calls")
+        time.sleep(2)
 
         stt = LocalWhisperSTT(config.stt_local_model, retry_count=1)
         stt.warm()
@@ -246,18 +273,27 @@ def main() -> int:
             caller, receiver = pair
             a, b = browsers[caller], browsers[receiver]
             result = {"pair": pair, "dialed": False, "answered": False, "verified": False}
+            reached_barrier = False
             try:
                 with ThreadPoolExecutor(max_workers=1) as incoming:
-                    response = incoming.submit(answer, b, time.monotonic() + 40)
+                    response = incoming.submit(answer, b, time.monotonic() + 55)
                     result["dialed"] = a.dial_number(numbers[receiver], connect_timeout=30)
                     result["answered"] = response.result()
                 print(f"{caller}/{receiver} dialed={result['dialed']} answered={result['answered']}", flush=True)
                 if not result["dialed"] or not result["answered"]:
+                    if not result["answered"]:
+                        result["error"] = "receiver did not answer"
+                    try:
+                        connected.wait(timeout=80)
+                    except threading.BrokenBarrierError:
+                        pass
+                    reached_barrier = True
                     return result
                 result["connected_at"] = time.time()
                 a.unmute_call_microphone()
                 b.unmute_call_microphone()
-                connected.wait(timeout=30)
+                connected.wait(timeout=80)
+                reached_barrier = True
                 result["conversation_started_at"] = time.time()
                 pair_marker = phrases[i][2]
                 other_markers = [phrase[2] for index, phrase in enumerate(phrases) if index != i]
@@ -287,12 +323,15 @@ def main() -> int:
                 return result
             except Exception as exc:
                 result["error"] = str(exc)
+                if not reached_barrier:
+                    try:
+                        connected.wait(timeout=5)
+                    except threading.BrokenBarrierError:
+                        pass
                 return result
             finally:
                 if "conversation_started_at" in result:
                     result["conversation_ended_at"] = time.time()
-                else:
-                    connected.abort()
                 (output / f"{i + 1}_result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
                 for browser in (a, b):
                     try:

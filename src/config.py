@@ -59,6 +59,7 @@ _DEFAULTS = {
     "call_cooldown_seconds": 10.0,        # pause between live calls
     "n_slots": 1,
     "max_concurrent_dials": 5,
+    "divide_contacts": False,
     "force_requested_slots": False,
     "allow_shared_audio_routes": False,
     "parallel_profiles": [],
@@ -266,6 +267,7 @@ class Config:
                 j.get("max_concurrent_dials", _DEFAULTS["max_concurrent_dials"]),
             )
         )
+        self.divide_contacts = str(j.get("divide_contacts", _DEFAULTS["divide_contacts"])).lower() in ("true", "1", "yes")
         self.force_requested_slots: bool = os.getenv(
             "FORCE_REQUESTED_SLOTS",
             str(j.get("force_requested_slots", _DEFAULTS["force_requested_slots"])),

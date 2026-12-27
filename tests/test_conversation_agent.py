@@ -260,7 +260,7 @@ def test_respond_to_retries_rate_limit(mock_groq):
     from src.conversation_agent import ConversationAgent
     with patch("src.conversation_agent.time.sleep") as mock_sleep:
         agent = ConversationAgent(api_key="test_key")
-        reply = agent.respond_to("Hello")
+        reply = agent.respond_to("Can we start with the details?")
 
     assert reply == "What equipment are you running?"
     assert mock_client.chat.completions.create.call_count == 2
@@ -278,3 +278,41 @@ def test_history_limited_to_rolling_window(mock_groq):
     # _complete passes last 20 turns — verify no IndexError or crash
     agent.respond_to("last message")
     assert agent._turn_count == 16
+
+
+def test_live_greeting_and_goodbye_without_inference(mock_groq):
+    from src.conversation_agent import ConversationAgent
+
+    agent = ConversationAgent(api_key="test", agent_name="Jo", company_name="Example", live=True)
+    assert "Jo from Example" in agent.respond_to("Hello?")
+    assert "hear me" in agent.respond_to("Hello?")
+    assert agent.respond_to("Good bye.") == "Goodbye."
+    assert agent.should_end_call()
+    assert not agent.goodbye_line()
+    mock_groq[1].chat.completions.create.assert_not_called()
+
+
+def test_local_timeout_does_not_queue_another_call(monkeypatch):
+    import threading
+    from src import llm_queue
+
+    release = threading.Event()
+    semaphore = threading.Semaphore(1)
+    monkeypatch.setattr(llm_queue, "_semaphore", lambda: semaphore)
+    monkeypatch.setattr(llm_queue, "_generate", lambda *_: release.wait(3))
+    try:
+        with pytest.raises(TimeoutError):
+            llm_queue.complete_live([], max_tokens=2, temperature=0, timeout=0.02)
+        with pytest.raises(TimeoutError, match="busy"):
+            llm_queue.complete_live([], max_tokens=2, temperature=0, timeout=0.02)
+    finally:
+        release.set()
+    assert semaphore.acquire(timeout=1)
+
+
+def test_live_identity_requires_configured_names():
+    from src.main import _validate_live_identity
+
+    with pytest.raises(SystemExit):
+        _validate_live_identity("Agent", "")
+    _validate_live_identity("Jo", "Example")

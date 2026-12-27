@@ -294,28 +294,56 @@ def test_drain_clears_queue():
     assert q.empty()
 
 
-def test_mixed_recording_includes_tony_audio_without_extending_overlap(tmp_path):
+def test_stereo_recording_separates_inbound_and_agent_without_extending_overlap(tmp_path):
     loop, _, _, _ = _make_loop()
     recording_path = tmp_path / "mixed.wav"
     loop._recording_path = recording_path
     loop._open_recording()
 
-    inbound_silence = np.zeros(16000, dtype=np.float32)
+    inbound = np.full(16000, 0.125, dtype=np.float32)
     tony_audio = np.ones(16000, dtype=np.float32) * 0.25
 
-    loop._record_audio_segment(inbound_silence, 16000, offset_seconds=0.0)
-    loop._record_audio_segment(tony_audio, 16000, offset_seconds=0.0)
+    loop._record_audio_segment(inbound, 16000, offset_seconds=0.0)
+    loop._record_audio_segment(tony_audio, 16000, offset_seconds=0.0, channel=1)
     loop._close_recording()
 
     with wave.open(str(recording_path), "rb") as wf:
         assert wf.getframerate() == 16000
-        assert wf.getnchannels() == 1
+        assert wf.getnchannels() == 2
         assert wf.getnframes() == 16000
         pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16)
 
-    assert np.max(np.abs(pcm)) > 0
+    assert np.all(pcm[::2] == 4095)
+    assert np.all(pcm[1::2] == 8191)
 
 
 def test_in_takeover_false_initially():
     loop, _, _, _ = _make_loop()
     assert not loop.in_takeover()
+
+
+def test_carrier_failure_stops_conversation():
+    from src.call_session import CallSession, CallState
+
+    with patch("src.conversation_loop.AudioCapture"), patch("src.conversation_loop.HotkeyListener"):
+        loop, tts, agent, stt = _make_loop()
+        loop._session = CallSession("123", "test", state=CallState.CONNECTED)
+        assert not loop._stop_on_carrier_failure("Can you call later?")
+        stt.transcribe.return_value = "We could not complete your call."
+        assert loop._early_voicemail_stt_worker(np.zeros(16000)) == ""
+        assert loop.is_stopped()
+        assert loop._session.state == CallState.FAILED
+        agent.respond_to.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    "We could not complete your coal",
+    "For sales press one",
+    "Please press 1 to continue",
+    "We're sorry, the number you have dialed has been disconnected",
+])
+def test_automated_prompts_stop_before_generating_reply(text):
+    loop, _, agent, _ = _make_loop()
+    assert loop._stop_on_carrier_failure(text)
+    assert loop.is_stopped()
+    agent.respond_to.assert_not_called()

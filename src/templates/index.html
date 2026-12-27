@@ -137,6 +137,8 @@
           <th>Timestamp</th>
           <th>Name</th>
           <th>Phone</th>
+          <th>Profile</th>
+          <th>From</th>
           <th>Status</th>
           <th>Duration</th>
         </tr>
@@ -147,6 +149,8 @@
           <td class="td-mono">{{ row.timestamp }}</td>
           <td>{{ row.name }}</td>
           <td class="td-mono">{{ row.phone }}</td>
+          <td>{{ row.profile or '—' }}</td>
+          <td class="td-mono">{{ row.from_number or '—' }}</td>
           <td><span class="badge badge--{{ row.status | lower }}">{{ row.status }}</span></td>
           <td class="td-mono">{{ "%.1fs" | format(row.connected_duration_s | float) if row.connected_duration_s else "—" }}</td>
         </tr>

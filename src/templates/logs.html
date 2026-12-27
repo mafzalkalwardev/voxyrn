@@ -15,7 +15,7 @@
   <div class="panel-header">
     <h3 class="panel-title">Recent Calls</h3>
     <div style="display:flex;gap:.5rem;align-items:center">
-      <input type="text" id="logSearch" placeholder="Filter by name, phone, status…"
+      <input type="text" id="logSearch" placeholder="Filter by name, phone, profile, originating number…"
              oninput="filterLogs()" class="log-filter-input" />
       <button class="btn btn-secondary btn-sm" onclick="location.reload()">Refresh</button>
     </div>
@@ -29,6 +29,8 @@
           <th>Timestamp</th>
           <th>Name</th>
           <th>Phone</th>
+          <th>Profile</th>
+          <th>From</th>
           <th>Status</th>
           <th>Outcome</th>
           <th>Connected</th>
@@ -38,10 +40,12 @@
       </thead>
       <tbody id="logsTbody">
         {% for row in logs %}
-        <tr data-search="{{ (row.name ~ ' ' ~ row.phone ~ ' ' ~ row.status ~ ' ' ~ row.outcome) | lower }}">
+        <tr data-search="{{ (row.name ~ ' ' ~ row.phone ~ ' ' ~ row.profile ~ ' ' ~ row.from_number ~ ' ' ~ row.status ~ ' ' ~ row.outcome) | lower }}">
           <td class="td-mono td-nowrap">{{ row.timestamp }}</td>
           <td>{{ row.name }}</td>
           <td class="td-mono">{{ row.phone }}</td>
+          <td>{{ row.profile or '—' }}</td>
+          <td class="td-mono">{{ row.from_number or '—' }}</td>
           <td><span class="badge badge--{{ row.status | lower }}">{{ row.status }}</span></td>
           <td><span class="badge badge--{{ row.outcome | lower }}">{{ row.outcome }}</span></td>
           <td class="td-mono">{{ "%.1fs" | format(row.connected_duration_s | float) if row.connected_duration_s else "—" }}</td>

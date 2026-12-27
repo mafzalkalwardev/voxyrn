@@ -8,6 +8,8 @@ VALID_NAME_COLUMNS = [
     "Client",
     "legal name",
     "Legal Name",
+    "Customer Name",
+    "Customer",
     "Company",
     "Company Name",
     "Business Name",
@@ -45,17 +47,74 @@ def normalize_phone(phone: str) -> str:
     return digits
 
 
+def _read_contact_frame(path: Path):
+    if path.suffix.lower() in [".xlsx", ".xls"]:
+        df = pd.read_excel(path)
+    else:
+        df = pd.read_csv(path)
+    df.columns = [str(column).strip() for column in df.columns]
+    return df
+
+
+def _consent_type_from_row(row: dict, columns: list[str]) -> str:
+    consent_col = _find_column(columns, VALID_CONSENT_TYPE_COLUMNS)
+    return _clean_cell(row.get(consent_col) if consent_col else "") or "none"
+
+
+def consent_display_status(row: dict, columns: list[str]) -> str:
+    """Show whether the row meets the dialer's current consent requirement."""
+    from src.compliance import consent_ok
+
+    ok, _reason = consent_ok({"consent_type": _consent_type_from_row(row, columns)})
+    return "Approved" if ok else "Not approved"
+
+
+def load_contact_sheet(path: str | Path) -> dict:
+    """Return the spreadsheet headings and cell values as stored in the file."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Contacts file not found: {path}")
+    frame = _read_contact_frame(path)
+    columns = [column for column in frame.columns if column]
+    display_columns = list(columns)
+    if "Consent" not in display_columns:
+        display_columns.append("Consent")
+    rows = []
+    for _, row in frame.iterrows():
+        item = {column: _clean_cell(row.get(column)) for column in columns}
+        if any(item.values()):
+            item["Consent"] = consent_display_status(item, columns)
+            rows.append(item)
+    return {"columns": display_columns, "rows": rows, "total": len(rows)}
+
+
+def query_contact_sheet(path: str | Path, query: str = "") -> dict:
+    sheet = load_contact_sheet(path)
+    needle = (query or "").strip().lower()
+    rows = sheet["rows"]
+    if needle:
+        rows = [
+            row for row in rows
+            if needle in " ".join(row.get(column, "") for column in sheet["columns"]).lower()
+        ]
+    return {
+        "columns": sheet["columns"],
+        "rows": rows,
+        "total": len(rows),
+        "page": 1,
+        "pages": 1,
+        "start": 1 if rows else 0,
+        "end": len(rows),
+        "per_page": len(rows),
+    }
+
+
 def load_contacts(path: str):
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Contacts file not found: {path}")
 
-    if path.suffix.lower() in [".xlsx", ".xls"]:
-        df = pd.read_excel(path)
-    else:
-        df = pd.read_csv(path)
-
-    df.columns = df.columns.str.strip()
+    df = _read_contact_frame(path)
     phone_col = _find_column(df.columns, VALID_PHONE_COLUMNS)
     if phone_col is None:
         raise ValueError(f"No phone column found. Available: {list(df.columns)}")

@@ -59,6 +59,8 @@
           <th>Time</th>
           <th>Contact</th>
           <th>Phone</th>
+          <th>Profile</th>
+          <th>From</th>
           <th>ID</th>
           <th>Truck</th>
           <th>Region</th>
@@ -79,6 +81,8 @@
             <span class="text-muted">{{ call.email or '-' }}</span>
           </td>
           <td class="td-mono">{{ call.phone or '-' }}</td>
+          <td>{{ call.profile_name or '—' }}</td>
+          <td class="td-mono">{{ call.from_number or '—' }}</td>
           <td class="td-mono">{{ call.mc_number or '-' }}{% if call.dot_number %}<br>DOT {{ call.dot_number }}{% endif %}</td>
           <td>{{ call.truck_type or '-' }}{% if call.truck_length %}<br><span class="text-muted">{{ call.truck_length }}</span>{% endif %}</td>
           <td>{{ call.preferred_lanes or '-' }}</td>

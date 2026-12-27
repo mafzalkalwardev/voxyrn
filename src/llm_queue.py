@@ -8,6 +8,7 @@ in-process llama-cpp model is used, still one loaded copy.
 from __future__ import annotations
 
 import os
+from concurrent.futures import Future
 import threading
 from typing import Any
 
@@ -34,15 +35,42 @@ def _semaphore() -> threading.Semaphore:
         return _SEMAPHORE
 
 
+def complete_live(messages: list, *, max_tokens: int, temperature: float, timeout: float) -> str:
+    """Skip busy inference and discard late output without releasing a busy model."""
+    slot = _semaphore()
+    if not slot.acquire(blocking=False):
+        raise TimeoutError("Local model busy")
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(_generate(messages, max_tokens, temperature))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            slot.release()
+
+    try:
+        threading.Thread(target=run, name="LiveReply", daemon=True).start()
+    except Exception:
+        slot.release()
+        raise
+    return result.result(timeout=timeout)
+
+
 def complete(messages: list[dict[str, Any]], *, max_tokens: int = 80, temperature: float = 0.7) -> str:
     """Run one chat completion on the shared model. Blocks until a slot is free."""
     with _semaphore():
-        url = os.getenv("LLAMA_SERVER_URL", "").strip()
-        if url:
-            return _complete_server(url, messages, max_tokens=max_tokens, temperature=temperature)
-        from src.local_llm import complete_local
+        return _generate(messages, max_tokens, temperature)
 
-        return complete_local(messages, max_tokens=max_tokens, temperature=temperature)
+
+def _generate(messages, max_tokens, temperature):
+    url = os.getenv("LLAMA_SERVER_URL", "").strip()
+    if url:
+        return _complete_server(url, messages, max_tokens=max_tokens, temperature=temperature)
+    from src.local_llm import complete_local
+
+    return complete_local(messages, max_tokens=max_tokens, temperature=temperature)
 
 
 def _complete_server(url: str, messages: list, *, max_tokens: int, temperature: float) -> str:

@@ -7,7 +7,7 @@
 <div class="page-header">
   <div class="page-header-left">
     <h2 class="page-title">Contacts</h2>
-    <p class="page-sub">Carrier list with MC Number, Legal Name, States, Address, Phone, and Email</p>
+    <p class="page-sub">The directory shows every heading and row from the loaded contacts file.</p>
   </div>
 </div>
 
@@ -17,9 +17,8 @@
   </div>
 
   <p class="panel-desc">
-    Expected columns: <code>MC Number</code>, <code>Legal Name</code>, <code>States</code>,
-    <code>Address</code>, <code>Phone</code>, <code>Email</code>.
-    <code>Phone</code> is required. Accepted formats: <code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>.
+    The page keeps the file’s own column headings. <code>Phone</code> is required for dialing.
+    Accepted formats: <code>.csv</code>, <code>.xlsx</code>, <code>.xls</code>.
   </p>
 
   <div class="upload-zone" id="uploadZone"
@@ -64,71 +63,53 @@
 <div class="alert alert-error" style="margin-top:1rem">{{ list_error }}</div>
 {% endif %}
 
-{% if list_data and list_data.total %}
+{% if list_data and (list_data.total or query) %}
 <div class="panel" style="margin-top:1.5rem">
   <div class="panel-header">
     <h3 class="panel-title">Contact Directory</h3>
     <form method="get" action="/contacts" style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-      <input class="log-filter-input" type="search" name="q" value="{{ query or '' }}" placeholder="Search MC, name, phone, email, state, address…" />
-      <select name="per_page" class="leads-filter-select" onchange="this.form.submit()">
-        {% for n in [25, 50, 100, 200] %}
-        <option value="{{ n }}" {% if per_page == n %}selected{% endif %}>{{ n }} / page</option>
-        {% endfor %}
-      </select>
+      <input class="log-filter-input" type="search" name="q" value="{{ query or '' }}" placeholder="Search any contact field…" />
       <button class="btn btn-secondary btn-sm" type="submit">Search</button>
     </form>
   </div>
 
   <div class="field-hint" style="margin-bottom:.75rem">
-    Showing {{ list_data.start }}–{{ list_data.end }} of {{ list_data.total }}
+    Showing {{ list_data.total }} of {{ preview.total }} rows
   </div>
 
+  {% if list_data.total %}
   <div class="table-wrap">
     <table class="data-table" id="contactsTable">
       <thead>
         <tr>
           <th>#</th>
-          <th>MC Number</th>
-          <th>Legal Name</th>
-          <th>States</th>
-          <th>Address</th>
-          <th>Phone</th>
-          <th>Email</th>
-          {% if use_call_intelligence %}<th>Status</th>{% endif %}
+          {% for heading in list_data.columns %}
+          <th>{{ heading }}</th>
+          {% endfor %}
         </tr>
       </thead>
       <tbody>
         {% for c in list_data.rows %}
         <tr>
-          <td class="td-mono">{{ list_data.start + loop.index0 }}</td>
-          <td class="td-mono">{{ c.mc_number or '-' }}</td>
-          <td><strong>{{ c.name or '-' }}</strong></td>
-          <td>{{ c.states or '-' }}</td>
-          <td class="td-notes">{{ c.address or '-' }}</td>
-          <td class="td-mono">{{ c.phone or '-' }}</td>
-          <td>{{ c.email or '-' }}</td>
-          {% if use_call_intelligence %}
-          <td><span class="badge badge--blue">{{ c.intel_label or 'New' }}</span></td>
-          {% endif %}
+          <td class="td-mono">{{ loop.index }}</td>
+          {% for heading in list_data.columns %}
+          <td class="{{ 'td-mono' if heading|lower in ['phone', 'mc number'] else '' }}">
+            {% if heading == 'Consent' %}
+              <span class="badge {{ 'badge--green' if c.get('Consent') == 'Approved' else 'badge--amber' }}">{{ c.get('Consent') or 'Not approved' }}</span>
+            {% else %}
+              {{ c.get(heading) or '-' }}
+            {% endif %}
+          </td>
+          {% endfor %}
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-
-  {% if list_data.pages > 1 %}
-  <div style="display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem;flex-wrap:wrap">
-    {% set prev = list_data.page - 1 %}
-    {% set next = list_data.page + 1 %}
-    {% if list_data.page > 1 %}
-    <a class="btn btn-secondary btn-sm" href="/contacts?page={{ prev }}&per_page={{ per_page }}&q={{ query|url_encode }}">Previous</a>
-    {% endif %}
-    <span class="field-hint" style="align-self:center">Page {{ list_data.page }} / {{ list_data.pages }}</span>
-    {% if list_data.page < list_data.pages %}
-    <a class="btn btn-secondary btn-sm" href="/contacts?page={{ next }}&per_page={{ per_page }}&q={{ query|url_encode }}">Next</a>
-    {% endif %}
-  </div>
+  {% else %}
+  <div class="empty-state">No contacts match that search.</div>
   {% endif %}
+
 </div>
 {% endif %}
 {% endblock %}

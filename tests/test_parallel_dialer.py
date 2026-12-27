@@ -58,3 +58,18 @@ def test_parallel_dialer_uses_fixed_workers_and_processes_each_item_once():
 
     assert sorted(results) == list(range(12))
     assert sorted(seen) == list(enumerate(range(12), start=1))
+
+
+@pytest.mark.parametrize("count", [1, 7])
+def test_contacts_are_assigned_before_workers_start(count):
+    slots = [ParallelSlotConfig(i, str(i), "in", "out") for i in range(3)]
+    opened = []
+    results = ParallelDialer(slots).run(
+        enumerate(range(count), 1),
+        divide_contacts=True,
+        context_factory=lambda slot: opened.append(slot.slot_id) or slot.slot_id,
+        process_item=lambda slot, ctx, index, item: (index, item, ctx),
+        context_close=lambda *_: None,
+    )
+    assert sorted(opened) == list(range(min(count, 3)))
+    assert sorted(results) == [(i + 1, i, i % 3) for i in range(count)]

@@ -27,22 +27,43 @@ _HEADERS = [
     "connected_duration_s",
     "total_duration_s",
     "notes",
+    "profile",
+    "from_number",
 ]
 
 _LEGACY_HEADERS = {"timestamp", "phone", "name", "status", "notes"}
+_PREVIOUS_HEADERS = [
+    "timestamp",
+    "phone",
+    "name",
+    "status",
+    "outcome",
+    "started_at",
+    "connected_at",
+    "voicemail_detected_at",
+    "ended_at",
+    "connected_duration_s",
+    "total_duration_s",
+    "notes",
+]
 _CALL_LOG_LOCK = threading.RLock()
 
 
-def _row_from_values(values: list[str]) -> dict:
-    row = {key: "" for key in _HEADERS}
-    for index, key in enumerate(_HEADERS):
-        if index < len(values):
+def _blank_row() -> dict:
+    return {key: "" for key in _HEADERS}
+
+
+def _row_from_values(values: list[str], header: list[str] | None = None) -> dict:
+    row = _blank_row()
+    names = header or _HEADERS
+    for index, key in enumerate(names):
+        if key in row and index < len(values):
             row[key] = values[index]
     return row
 
 
 def ensure_call_log_header(path: Path | None = None) -> None:
-    """Upgrade legacy 5-column call_logs.csv to the full header row."""
+    """Upgrade older call_logs.csv files to the current header row."""
     log_path = Path(path) if path else CALL_LOG_FILE
     if not log_path.exists():
         return
@@ -51,10 +72,8 @@ def ensure_call_log_header(path: Path | None = None) -> None:
         return
     first_line = text.splitlines()[0]
     reader = csv.reader([first_line])
-    header = next(reader, [])
-    if set(h.strip() for h in header if h.strip()) >= set(_HEADERS):
-        return
-    if set(h.strip() for h in header if h.strip()) != _LEGACY_HEADERS and len(header) >= len(_HEADERS):
+    header = [h.strip() for h in next(reader, [])]
+    if header == _HEADERS:
         return
 
     rows: list[dict] = []
@@ -62,27 +81,28 @@ def ensure_call_log_header(path: Path | None = None) -> None:
         raw = list(csv.reader(f))
     if not raw:
         return
-    data_rows = raw[1:]
-    for values in data_rows:
+    named = bool(header) and header[0] == "timestamp" and "phone" in header
+    for values in raw[1:]:
         if not values or not any(v.strip() for v in values):
             continue
-        if len(values) >= len(_HEADERS):
-            rows.append(_row_from_values(values))
+        if named and set(header) == _LEGACY_HEADERS and len(values) >= len(_PREVIOUS_HEADERS):
+            rows.append(_row_from_values(values, _PREVIOUS_HEADERS))
+        elif named:
+            rows.append(_row_from_values(values, header))
         elif len(values) >= 5:
-            rows.append({
+            row = _blank_row()
+            row.update({
                 "timestamp": values[0],
                 "phone": values[1],
                 "name": values[2],
                 "status": values[3],
                 "outcome": values[4] if len(values) > 4 else values[3],
-                "started_at": "",
-                "connected_at": "",
-                "voicemail_detected_at": "",
-                "ended_at": "",
-                "connected_duration_s": "",
-                "total_duration_s": "",
                 "notes": values[4] if len(values) == 5 else " | ".join(values[4:]),
             })
+            if len(values) >= len(_PREVIOUS_HEADERS):
+                for index, key in enumerate(_PREVIOUS_HEADERS):
+                    row[key] = values[index]
+            rows.append(row)
     with log_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=_HEADERS)
         writer.writeheader()
@@ -99,10 +119,10 @@ def read_call_logs(limit: int | None = 200, path: Path | None = None) -> list[di
     try:
         with log_path.open(newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
-            fieldnames = set(reader.fieldnames or [])
-            if fieldnames >= set(_HEADERS):
+            fieldnames = [name.strip() for name in (reader.fieldnames or []) if name]
+            if set(fieldnames) >= set(_HEADERS) or fieldnames[:1] == ["timestamp"]:
                 for row in reader:
-                    rows.append({key: row.get(key, "") for key in _HEADERS})
+                    rows.append({key: row.get(key, "") or "" for key in _HEADERS})
             else:
                 f.seek(0)
                 raw = list(csv.reader(f))
@@ -144,7 +164,15 @@ class CallLogger:
         with open(self.path, mode="w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(_HEADERS)
 
-    def log(self, phone: str, name: str, status: str, notes: str = "") -> None:
+    def log(
+        self,
+        phone: str,
+        name: str,
+        status: str,
+        notes: str = "",
+        profile: str = "",
+        from_number: str = "",
+    ) -> None:
         """Simple one-liner log (backward compatible)."""
         row = {
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -159,6 +187,8 @@ class CallLogger:
             "connected_duration_s": "",
             "total_duration_s": "",
             "notes": notes,
+            "profile": profile,
+            "from_number": from_number,
         }
         self._append(row)
 
@@ -178,6 +208,8 @@ class CallLogger:
             "connected_duration_s": d["connected_duration_s"] or "",
             "total_duration_s": d["total_duration_s"] or "",
             "notes": (d["notes"] + " | " + notes).strip(" |") if notes else d["notes"],
+            "profile": d.get("profile_name", ""),
+            "from_number": d.get("from_number", ""),
         }
         self._append(row)
 

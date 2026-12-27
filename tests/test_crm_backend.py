@@ -86,6 +86,8 @@ def test_connected_call_is_archived_linked_and_exported(crm_env, tmp_path: Path)
     )
     recording = _write_wav(tmp_path / "call.wav")
     session = _connected_session()
+    session.profile_name = "gv_3"
+    session.from_number = "3322033561"
     session.transcript_path = transcript
     session.recording_path = recording
 
@@ -105,6 +107,11 @@ def test_connected_call_is_archived_linked_and_exported(crm_env, tmp_path: Path)
     assert len(calls) == 1
     assert calls[0]["company_name"] == "Road Star Logistics"
     assert calls[0]["recording_path"].endswith("recording.wav")
+    assert calls[0]["profile_name"] == "gv_3"
+    assert calls[0]["from_number"] == "3322033561"
+    artifacts = crm.get_recent_call_artifacts()
+    assert artifacts[0]["profile_name"] == "gv_3"
+    assert crm.recording_path_for_call(artifacts[0]["id"]).exists()
 
     profile = crm.get_carrier_profile("+15551234567")
     assert profile is not None
@@ -153,6 +160,27 @@ def test_silent_voicemail_and_failed_calls_are_excluded_from_connected_calls(crm
     assert failed_result["call_type"] == "failed"
 
     assert crm.get_connected_calls() == []
+
+
+def test_voicemail_recording_appears_on_recordings_list(crm_env, tmp_path: Path) -> None:
+    crm = crm_env
+    recording = _write_wav(tmp_path / "vm.wav")
+    voicemail = CallSession(phone="+15550000002", contact_name="VM Carrier")
+    voicemail.profile_name = "gv_4"
+    voicemail.from_number = "3322033568"
+    voicemail.transition(CallState.DIALING)
+    voicemail.transition(CallState.VOICEMAIL)
+    voicemail.transition(CallState.ENDED)
+    voicemail.outcome = "VOICEMAIL"
+    voicemail.recording_path = recording
+    result = crm.finalize_call_session(voicemail, {"name": "VM Carrier", "phone": voicemail.phone}, {})
+    assert result["call_type"] == "voicemail"
+    rows = crm.get_recent_call_artifacts()
+    assert len(rows) == 1
+    assert rows[0]["profile_name"] == "gv_4"
+    assert rows[0]["from_number"] == "3322033568"
+    assert crm.get_call_for_ui(rows[0]["id"])["profile_name"] == "gv_4"
+    assert crm.recording_path_for_call(rows[0]["id"]).exists()
 
 
 def test_duplicate_carriers_merge_by_phone_mc_or_email(crm_env, tmp_path: Path) -> None:

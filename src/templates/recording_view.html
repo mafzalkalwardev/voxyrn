@@ -38,7 +38,9 @@
         <div class="info-list">
           <div class="info-row"><dt>ID</dt><dd style="font-family:JetBrains Mono, monospace">{{ call.id }}</dd></div>
           <div class="info-row"><dt>Phone</dt><dd>{{ call.phone or '-' }}</dd></div>
-          <div class="info-row"><dt>Status</dt><dd>{{ call.follow_up_status or call.interested_status or call.interested or 'Open' }}</dd></div>
+          <div class="info-row"><dt>Profile</dt><dd>{{ call.profile_name or '-' }}</dd></div>
+          <div class="info-row"><dt>From</dt><dd>{{ call.from_number or '-' }}</dd></div>
+          <div class="info-row"><dt>Status</dt><dd>{{ call.follow_up_status or call.interested_status or call.interested or call.outcome or 'Open' }}</dd></div>
           <div class="info-row"><dt>Truck</dt><dd>{{ call.truck_type or '-' }}{% if call.truck_length %}<br><span class="text-muted">{{ call.truck_length }}</span>{% endif %}</dd></div>
           <div class="info-row"><dt>Duration</dt><dd>{{ call.connected_duration or call.connected_duration_s or '-' }}</dd></div>
         </div>
@@ -54,7 +56,7 @@
       <div class="transcript-text" id="transcriptText" style="display:none"></div>
       <script>
         (function () {
-          const filename = '';
+          const filename = {{ (call.transcript_filename or '') | tojson }};
           const statusEl = document.getElementById('transcriptStatus');
           const textEl = document.getElementById('transcriptText');
 

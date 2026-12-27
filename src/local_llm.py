@@ -135,7 +135,12 @@ class LocalChatClient:
             # The queue owns the single loaded model (or the llama.cpp server).
             if self._outer._model_path:
                 os.environ.setdefault("LOCAL_LLM_PATH", self._outer._model_path)
-            content = complete(messages, max_tokens=max_tokens, temperature=temperature)
+            if kwargs.get("live_timeout"):
+                from src.llm_queue import complete_live
+                content = complete_live(messages, max_tokens=max_tokens, temperature=temperature,
+                                        timeout=kwargs["live_timeout"])
+            else:
+                content = complete(messages, max_tokens=max_tokens, temperature=temperature)
             return _Completion(content)
 
 

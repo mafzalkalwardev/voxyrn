@@ -13,10 +13,11 @@ def test_zipformer_creates_a_distinct_stream_for_every_turn():
     first.result.text = "FIRST CALL"
     second.result.text = "SECOND CALL"
     recognizer.create_stream.side_effect = [first, second]
-    audio = np.ones(16000, dtype=np.float32) * 0.1
+    audio = np.sin(np.arange(16000, dtype=np.float32) * 0.1) * 0.005
     with patch("src.stt._load_zipformer", return_value=recognizer):
         stt = create_local_stt("zipformer-small-en")
         stt.warm()
+        assert stt.transcribe(np.zeros_like(audio)) == ""
         assert stt.transcribe(audio) == "first call"
         assert stt.transcribe(audio) == "second call"
 

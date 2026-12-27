@@ -160,7 +160,8 @@ def test_to_log_dict_keys():
     s.outcome = "ENDED"
     d = s.to_log_dict()
     for key in ("phone", "contact_name", "state", "outcome", "started_at",
-                 "connected_at", "ended_at", "connected_duration_s", "total_duration_s", "notes"):
+                 "connected_at", "ended_at", "connected_duration_s", "total_duration_s", "notes",
+                 "profile_name", "from_number"):
         assert key in d, f"Missing key: {key}"
     assert d["state"] == "ENDED"
     assert d["notes"] == "connected ok"

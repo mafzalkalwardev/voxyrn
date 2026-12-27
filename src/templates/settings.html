@@ -42,11 +42,11 @@
     <div class="form-grid">
       <div class="form-group">
         <label>Agent Name</label>
-        <input type="text" name="agent_name" value="{{ cfg.agent_name or 'Jason' }}" />
+        <input type="text" name="agent_name" value="{{ cfg.agent_name or '' }}" />
       </div>
       <div class="form-group">
         <label>Company Name</label>
-        <input type="text" name="company_name" value="{{ cfg.company_name or 'Voxyrn' }}" />
+        <input type="text" name="company_name" value="{{ cfg.company_name or '' }}" />
       </div>
       <div class="form-group">
         <label>Company Website</label>
@@ -208,6 +208,13 @@
       </div>
       <div class="form-group">
         <label class="check-row">
+          <input type="checkbox" name="divide_contacts" {% if cfg.divide_contacts %}checked{% endif %} />
+          Divide contacts evenly across lines before calling
+        </label>
+        <small>Each line calls only its share for this run. Leave unchecked to share one queue.</small>
+      </div>
+      <div class="form-group">
+        <label class="check-row">
           <input type="checkbox" name="wait_for_human_audio" {% if cfg.wait_for_human_audio %}checked{% endif %} />
           Wait for human audio
         </label>
@@ -292,6 +299,7 @@ async function saveSettings(e) {
   const form = document.getElementById('settingsForm');
   const data = Object.fromEntries(new FormData(form).entries());
   data.wait_for_human_audio = form.elements.wait_for_human_audio.checked;
+  data.divide_contacts = form.elements.divide_contacts.checked;
   data.tts_warmup = form.elements.tts_warmup.checked;
   const alert = document.getElementById('saveAlert');
   const errEl = document.getElementById('saveError');
