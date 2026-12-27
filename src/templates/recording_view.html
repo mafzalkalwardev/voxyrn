@@ -49,6 +49,43 @@
 
     <div class="divider"></div>
 
+    <section id="quality">
+      <h3 class="panel-title">Call quality
+        {% if quality and quality.score is not none %} · {{ quality.score }}/100{% endif %}
+      </h3>
+      {% if quality %}
+        {% if quality.issues %}
+        <ul>
+          {% for issue in quality.issues %}
+          <li>{{ issue.message }}{% if issue.points %} <strong>−{{ issue.points }}</strong>{% endif %}</li>
+          {% endfor %}
+        </ul>
+        {% else %}<p>No issues detected by the available checks.</p>{% endif %}
+        {% if quality.score is not none %}
+        <p class="text-muted">Each review starts at 100 and subtracts the points shown above, down to zero.
+          {% if quality.limited %}Evidence is limited.{% endif %}
+          The score cannot confirm what the caller heard or whether every reply was appropriate.</p>
+        <dl class="info-list">
+          <div class="info-row"><dt>Logged turns</dt><dd>{{ quality.agent_turns }} agent · {{ quality.prospect_turns }} prospect</dd></div>
+          <div class="info-row"><dt>Quiet audio</dt><dd>{{ quality.silence_percent }}% · longest stretch {{ quality.longest_silence }}s</dd></div>
+          <div class="info-row"><dt>Estimated reply gaps</dt><dd>{% if quality.gaps %}{{ quality.gaps|join('s, ') }}s{% else %}Unavailable{% endif %}</dd></div>
+          {% if quality.stereo %}
+          <div class="info-row"><dt>Channel activity</dt><dd>{{ quality.inbound }}s inbound · {{ quality.outbound }}s agent · {{ quality.overlap }}s together</dd></div>
+          <div class="info-row"><dt>Local speech comparison</dt><dd>{% if quality.agreement is not none %}{{ quality.agreement }}% of words from the second decode matched the logged caller text in order{% else %}Unavailable{% endif %}</dd></div>
+          {% endif %}
+        </dl>
+        {% if quality.stereo %}
+        <p class="text-muted">Left channel captures inbound audio. Right channel captures synthesized speech.
+          Gaps use audio activity. The speech comparison samples up to 20 seconds and measures agreement, not accuracy.</p>
+        {% else %}
+        <p class="text-muted">Mono recording. Gaps use transcript timestamps. Separate voice activity, recognition agreement, overlap and echo cannot be verified.</p>
+        {% endif %}
+        {% endif %}
+      {% else %}
+        <p>Quality review unavailable for this recording.</p>
+      {% endif %}
+    </section>
+    <div class="divider"></div>
     <div class="transcript-viewer" style="padding:0 0 0">
       <h3 class="panel-title" style="padding:0 0 .75rem">Transcript</h3>
 

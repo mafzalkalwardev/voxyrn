@@ -181,6 +181,9 @@ def test_voicemail_recording_appears_on_recordings_list(crm_env, tmp_path: Path)
     assert rows[0]["from_number"] == "3322033568"
     assert crm.get_call_for_ui(rows[0]["id"])["profile_name"] == "gv_4"
     assert crm.recording_path_for_call(rows[0]["id"]).exists()
+    from src.call_quality import load_review
+
+    assert load_review(rows[0])["score"] == 0
 
 
 def test_duplicate_carriers_merge_by_phone_mc_or_email(crm_env, tmp_path: Path) -> None:

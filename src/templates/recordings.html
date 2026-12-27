@@ -7,7 +7,7 @@
 <div class="page-header">
   <div class="page-header-left">
     <h2 class="page-title">Recordings</h2>
-    <p class="page-sub">Every saved call recording, including voicemail and failed attempts, with the profile and originating number that placed the call.</p>
+    <p class="page-sub">Up to 500 recent recordings. Open a score to see why a call was flagged.</p>
   </div>
   <div class="quick-actions">
     <a href="/connected-calls" class="btn btn-secondary btn-sm">Connected Calls</a>
@@ -19,7 +19,18 @@
   <div class="panel-header">
     <h3 class="panel-title">Saved Recordings</h3>
     <div style="margin-top:.25rem;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
-      <a class="link-muted" href="/recordings">All</a>
+      <label for="qualityFilter">Review</label>
+      <select id="qualityFilter" onchange="filterRecordings()">
+        <option value="">All ({{ calls|length }})</option>
+        <option value="flagged">Flagged ({{ flagged|default(0) }})</option>
+        <option value="delay">Slow reply</option>
+        <option value="reply">Possible reply mismatch</option>
+        <option value="outcome">Outcome conflict</option>
+        <option value="identity">Placeholder identity</option>
+        <option value="recognition">Speech disagreement</option>
+        <option value="audio">Audio problems</option>
+        <option value="pending">Unreviewed</option>
+      </select>
     </div>
     <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
       <input id="recordingsSearch" class="log-filter-input" type="text" placeholder="Search by company, phone, profile, originating number..." oninput="filterRecordings()" />
@@ -37,6 +48,7 @@
           <th>Profile</th>
           <th>From</th>
           <th>Status</th>
+          <th>Quality</th>
           <th>Audio</th>
           <th>Summary</th>
         </tr>
@@ -53,6 +65,16 @@
           <td>{{ call.profile_name or '—' }}</td>
           <td class="td-mono">{{ call.from_number or '—' }}</td>
           <td><span class="badge badge--blue">{{ call.follow_up_status or call.interested_status or call.interested or call.outcome or 'Open' }}</span></td>
+          {% set q = call.quality %}
+          <td data-issues="{% if q %}{{ q.issues|map(attribute='code')|join(' ') }}{% else %}pending{% endif %}">
+            {% if q %}
+            <a href="/recordings/{{ call.id }}#quality" class="link-muted">
+              <strong>{% if q.score is not none %}{{ q.score }}/100{% else %}Unscored{% endif %}</strong>
+              {% if q.issues %} · {{ q.issues|length }} flagged{% endif %}
+            </a>
+            {% if q.limited %}<div class="text-muted">Limited evidence</div>{% endif %}
+            {% else %}Unreviewed{% endif %}
+          </td>
           <td>
             {% if call.recording_path %}
               <a class="link-muted" href="/recordings/{{ call.id }}" style="margin-right:.5rem">View</a>
@@ -69,6 +91,7 @@
         {% endfor %}
       </tbody>
     </table>
+    <div id="noMatches" class="empty-state" hidden>No recordings match these filters.</div>
   </div>
   {% else %}
   <div class="empty-state">
@@ -83,10 +106,21 @@
 <script>
 function filterRecordings() {
   const query = (document.getElementById('recordingsSearch').value || '').toLowerCase();
+  const filter = document.getElementById('qualityFilter').value;
+  let count = 0;
   document.querySelectorAll('#recordingsTable tbody tr').forEach(row => {
     const search = row.getAttribute('data-search') || '';
-    row.style.display = (!query || search.includes(query)) ? '' : 'none';
+    const issues = row.querySelector('[data-issues]').dataset.issues.split(' ').filter(Boolean);
+    const match = !filter || issues.includes(filter)
+      || (filter === 'flagged' && issues.length && !issues.includes('pending'))
+      || (filter === 'audio' && issues.some(code =>
+        ['silent','silence','echo','overlap','inbound','outbound','unreadable'].includes(code)));
+    const visible = match && (!query || search.includes(query));
+    row.style.display = visible ? '' : 'none';
+    if (visible) count++;
   });
+  const empty = document.getElementById('noMatches');
+  if (empty) empty.hidden = count > 0;
 }
 </script>
 {% endblock %}

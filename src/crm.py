@@ -1076,6 +1076,11 @@ def finalize_call_session(
             _index_document(conn, "connected_call", call_id, carrier_id, call_search)
         _refresh_carrier_index(conn, carrier_id)
 
+    if copied_recording:
+        from src.call_quality import review_recording
+
+        review_recording(copied_recording, copied_transcript, call_type)
+
     return {
         "stored": call_type == "connected",
         "call_type": call_type,

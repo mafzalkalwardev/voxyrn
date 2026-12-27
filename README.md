@@ -749,6 +749,16 @@ The dialer removes repeated phone numbers before assignment. If a line fails, he
 
 New realtime WAV recordings store inbound audio on the left and synthesized agent audio on the right. The outgoing channel cannot confirm what reached the remote phone. Use an authorized test endpoint to verify delivery and end-to-end latency.
 
+## Recording quality
+
+Open **Recordings** and use **Review** to filter the 500 most recent recordings. Select a score for its deductions, transcript and audio. The score starts at 100 and stops at zero. It prioritizes calls for human review. It does not change the saved outcome, schedule a callback or prove that the agent understood the caller.
+
+- The audio checks use 50 ms windows. A quiet stretch of at least eight seconds or an estimated reply gap over two seconds triggers a flag. Simultaneous activity and similar delayed signal levels indicate possible overlap and echo.
+- New stereo calls use channel activity for timing. If the local faster-whisper tiny model is available in `models/whisper`, a second decode samples up to 20 seconds of inbound audio and compares the words with logged prospect turns. No model download or external transcription request is made by the review.
+- Mono recordings use logged turns for reply timing. Missing evidence is labeled. The transcript checks look for patterns such as a sales reply to a failed-call announcement or a mailbox prompt on a connected call. Review these flags against the actual audio.
+
+The archive saves a local `.quality.json` report alongside each WAV. The web app checks for missing archived reports at startup. Run `python -m src.call_quality` after a batch to recompute all reports, including standalone WAVs. Keep reports private with the call recordings.
+
 ## 24/7 Operations
 
 For long-running calling:

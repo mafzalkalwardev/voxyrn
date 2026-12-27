@@ -131,6 +131,23 @@ def test_dashboard_loads(client):
     assert "const storageKey = 'voxyrn_theme'" in toggle.text
 
 
+def test_recording_quality_list_and_detail(client, tmp_path):
+    from src.call_quality import review_recording
+
+    wav = tmp_path / "broken.wav"
+    wav.write_bytes(b"invalid")
+    review_recording(wav, None, "failed")
+    call = {"id": "example", "recording_path": str(wav)}
+    with patch("src.crm.get_recent_call_artifacts", return_value=[call]), \
+         patch("src.crm.get_call_for_ui", return_value=call):
+        page = client.get("/recordings")
+        assert "Flagged (1)" in page.text
+        assert 'data-issues="unreadable"' in page.text
+        assert "Unscored" in page.text
+        detail = client.get("/recordings/example")
+        assert "empty, unreadable or unsupported" in detail.text
+
+
 def test_preflight_page_loads(client):
     r = client.get("/preflight")
     assert r.status_code == 200

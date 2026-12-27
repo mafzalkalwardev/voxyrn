@@ -57,6 +57,9 @@ logger = logging.getLogger("GoogleVoiceAgent.WebApp")
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     await _web_startup()
+    from src.call_quality import review_missing_archives
+
+    threading.Thread(target=review_missing_archives, name="RecordingReview", daemon=True).start()
     yield
 
 
@@ -1646,22 +1649,27 @@ async def leads_page(request: Request):
 async def recordings_page(request: Request):
     """Render recent connected and voicemail calls (with recordings when available)."""
     from src.crm import get_recent_call_artifacts  # type: ignore
+    from src.call_quality import load_review
 
-    try:
-        calls = get_recent_call_artifacts(limit=100) or []
-    except Exception:
-        calls = []
+    def reviewed_calls():
+        calls = get_recent_call_artifacts(limit=500) or []
+        for call in calls:
+            call["quality"] = load_review(call)
+        return calls
 
-    return templates.TemplateResponse(request, "recordings.html", {"calls": calls})
+    calls = await asyncio.to_thread(reviewed_calls)
+    flagged = sum(bool(c["quality"] and c["quality"]["issues"]) for c in calls)
+    return templates.TemplateResponse(request, "recordings.html", {"calls": calls, "flagged": flagged})
 
 
 @app.get("/recordings/{call_id}", response_class=HTMLResponse)
 async def recording_view_page(request: Request, call_id: str):
     """Dedicated recording viewer (audio + transcript + AI summary)."""
     from src.crm import get_call_for_ui  # type: ignore
+    from src.call_quality import load_review
 
     call = get_call_for_ui(call_id)
-    return templates.TemplateResponse(request, "recording_view.html", {"call": call})
+    return templates.TemplateResponse(request, "recording_view.html", {"call": call, "quality": load_review(call)})
 
 
 
