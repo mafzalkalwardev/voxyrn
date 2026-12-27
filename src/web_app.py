@@ -2070,8 +2070,31 @@ async def api_run_start(request: Request):
         headless=headless,
     )
 
-    result = run_manager.start(args)
-    return result
+    if not dry_run:
+        from src.main import _validate_live_identity
+
+        try:
+            _validate_live_identity(cfg.get("agent_name"), cfg.get("company_name"))
+        except SystemExit as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        profiles = body.get("live_profiles", [])
+        if profiles:
+            from src.gv_accounts import windows_chrome_lines
+
+            enabled = {row["profile_name"] for row in windows_chrome_lines()}
+            if (not isinstance(profiles, list) or not 2 <= len(profiles) <= 8
+                    or any(not isinstance(name, str) or name not in enabled for name in profiles)
+                    or len(set(profiles)) != len(profiles) or profiles[0] != profile):
+                raise HTTPException(status_code=400, detail="Select two to eight distinct enabled live profiles")
+            args.extend(["--browser-profiles", *profiles])
+    return run_manager.start(args)
+
+
+@app.get("/api/run/line-progress")
+async def api_line_progress():
+    from src.batch_progress import read_lines
+
+    return read_lines()
 
 
 @app.post("/api/run/local-agent-test")

@@ -523,3 +523,20 @@ def test_carrier_crm_api_routes(client):
         r = client.post("/api/carrier-crm/carrier1/assign-dispatcher", json={"dispatcher": "Tony"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
+
+
+def test_live_profile_selection_requires_distinct_enabled_profiles(client):
+    profiles = ["gv_1", "gv_2"]
+    cfg = {"agent_name": "Jo", "company_name": "Example"}
+    with patch("src.gv_accounts.windows_chrome_lines", return_value=[{"profile_name": p} for p in profiles]), \
+         patch("src.web_app._load_config", return_value=cfg), \
+         patch("src.web_app._save_config"), \
+         patch("src.compliance.compliance_acknowledged", return_value=True), \
+         patch("src.web_app.run_manager.start", return_value={"ok": True}) as start:
+        for selected in (["gv_1", "gv_1"], ["gv_1", "gv_9"]):
+            response = client.post("/api/run/start", json={"profile_name": "gv_1", "live_profiles": selected})
+            assert response.status_code == 400
+        start.assert_not_called()
+        response = client.post("/api/run/start", json={"profile_name": "gv_1", "live_profiles": profiles})
+        assert response.json()["ok"]
+        assert start.call_args.args[0][-3:] == ["--browser-profiles", *profiles]

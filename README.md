@@ -738,6 +738,17 @@ These can contain secrets, phone numbers, recordings, transcripts, local browser
 
 ---
 
+## Multi-line live batches
+
+1. Set the agent and company names in **Settings**. Live runs reject the default placeholder identity.
+2. On **Run**, select the primary Google Voice profile. On Windows, choose additional live profiles to use up to eight independent browser audio lines. Each needs its own enabled account. The local simulation checkboxes only affect local tests.
+3. Confirm the profile list before starting. The contact limit applies across the batch. By default, the dialer distributes eligible contacts in order, one per line in turn. Turn off **Divide contacts evenly across lines before calling** to use a shared queue.
+4. Follow **Latest multi-line batch** for per-line counts. Remaining includes work in progress. Completed counts finished attempts regardless of whether someone answered. Check the update time after a shutdown.
+
+The dialer removes repeated phone numbers before assignment. If a line fails, healthy lines take over untouched contacts. Restart with the same unchanged contacts file to resume. An interrupted dial stays in the local `in_flight` list in `logs/batch_progress.json` for review, even with `--no-resume`. Check the call logs before any reset. `--reset-batch-progress` clears both completed and interrupted records for that file, making those contacts eligible again subject to the usual filters. Changing the file size, modification time or path can start a separate batch history.
+
+New realtime WAV recordings store inbound audio on the left and synthesized agent audio on the right. The outgoing channel cannot confirm what reached the remote phone. Use an authorized test endpoint to verify delivery and end-to-end latency.
+
 ## 24/7 Operations
 
 For long-running calling:

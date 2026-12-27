@@ -33,3 +33,34 @@ def test_batch_progress_resume_skips_completed(tmp_path: Path, monkeypatch) -> N
 
     reset_progress(fp)
     assert filter_contacts(contacts, fp, resume=True) == contacts
+
+
+def test_resume_holds_unknown_calls_and_deduplicates(tmp_path, monkeypatch):
+    from src import batch_progress as progress
+
+    monkeypatch.setattr(progress, "PROGRESS_FILE", tmp_path / "batch.json")
+    contacts = progress.unique_contacts([
+        {"phone": "+15551111111"}, {"phone": "(555) 111-1111"},
+        {"phone": "+15552222222"}, {"phone": "+15553333333"},
+    ])
+    assert len(contacts) == 3
+    progress.mark_dialing("batch", contacts[0]["phone"])
+    progress.mark_dialing("batch", contacts[1]["phone"])
+    progress.mark_completed("batch", contacts[1]["phone"], 1)
+    assert progress.filter_contacts(contacts, "batch", resume=True) == contacts[2:]
+    assert progress.filter_contacts(contacts, "batch", resume=False) == contacts[1:]
+
+
+def test_exclusive_batch_lock_and_progress_snapshot(tmp_path, monkeypatch):
+    import pytest
+    from src import batch_progress as progress
+
+    monkeypatch.setattr(progress, "PROGRESS_FILE", tmp_path / "batch.json")
+    monkeypatch.setattr(progress, "LINE_STATUS", tmp_path / "lines.json")
+    with progress.live_batch_lock():
+        with pytest.raises(RuntimeError, match="lock batch"):
+            with progress.live_batch_lock():
+                pass
+    with progress.live_batch_lock():
+        progress.publish_lines([{"profile": "p1", "remaining": 3}])
+    assert progress.read_lines()["lines"] == [{"profile": "p1", "remaining": 3}]

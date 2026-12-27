@@ -1,7 +1,8 @@
 """Fixed-slot contact queue for parallel Google Voice calling."""
 from __future__ import annotations
 
-import queue
+from collections import deque
+import logging
 import random
 import threading
 import time
@@ -74,15 +75,22 @@ def build_parallel_slots(
         raise ValueError("Parallel slots must use distinct Chrome profile names.")
 
     routes = [
-        (slot.loopback_device.casefold(), slot.capture_device.casefold())
+        {slot.loopback_device.casefold(), slot.capture_device.casefold(),
+         slot.pulse_sink.strip().casefold(), slot.pulse_source.strip().casefold()} - {""}
         for slot in slots
     ]
-    if not allow_shared_audio_routes and len(routes) != len(set(routes)):
+    if not allow_shared_audio_routes and any(
+        route & earlier for i, route in enumerate(routes) for earlier in routes[:i]
+    ):
         raise ValueError(
             "Parallel AI calls must use distinct loopback/capture routes. "
             "Set allow_shared_audio_routes only for an explicitly controlled test."
         )
     return slots
+
+
+class BeforeDialError(RuntimeError):
+    """The browser has definitely not attempted this contact yet."""
 
 
 class ParallelDialer:
@@ -108,74 +116,127 @@ class ParallelDialer:
         items: Iterable[tuple[int, Any]],
         *,
         divide_contacts: bool = False,
+        on_progress: Callable[[list[dict]], None] | None = None,
         context_factory: Callable[[ParallelSlotConfig], Any],
         process_item: Callable[[ParallelSlotConfig, Any, int, Any], Any],
         context_close: Callable[[ParallelSlotConfig, Any], None],
     ) -> list[Any]:
-        queues = [queue.Queue() for _ in range(len(self.slots) if divide_contacts else 1)]
+        count = len(self.slots)
+        queues = [deque() for _ in range(count if divide_contacts else 1)]
         for position, entry in enumerate(items):
-            queues[position % len(queues)].put(entry)
+            queues[position % len(queues)].append(entry)
+        rows = [
+            dict(profile=slot.profile_name, assigned=len(queues[i]) if divide_contacts else 0,
+                 completed=0, review=0, state="waiting")
+            for i, slot in enumerate(self.slots)
+        ]
+        pending = sum(map(len, queues))
+        active = set(range(count))
+        changed = threading.Condition()
+        results = []
+        errors = []
+        log = logging.getLogger("GoogleVoiceAgent")
 
-        results: list[Any] = []
-        errors: list[BaseException] = []
-        result_lock = threading.Lock()
+        def publish():
+            if on_progress:
+                try:
+                    on_progress([dict(row, remaining=row["assigned"] - row["completed"] - row["review"])
+                                 for row in rows])
+                except Exception as exc:
+                    log.warning("Could not publish line counts: %s", exc)
 
-        def slot_worker(slot: ParallelSlotConfig, work: queue.Queue) -> None:
-            context = None
-            crashes = 0
+        def retire(i, exc):
+            # Called under the condition lock. Waiting lines stay available for failover.
+            active.remove(i)
+            rows[i]["state"] = "failed"
+            log.error("Line %s failed: %s", rows[i]["profile"], exc)
+            if divide_contacts and active:
+                while queues[i]:
+                    target = min(active, key=lambda j: (len(queues[j]), j))
+                    queues[target].append(queues[i].popleft())
+                    rows[i]["assigned"] -= 1
+                    rows[target]["assigned"] += 1
+            if not active and pending:
+                errors.append(exc)
+            publish()
+            changed.notify_all()
+
+        unopened = object()
+
+        def worker(i):
+            nonlocal pending
+            slot, row = self.slots[i], rows[i]
+            work = queues[i if divide_contacts else 0]
+            context = unopened
+            retries = 0
+            ready_at = 0.0
             try:
                 while True:
-                    if context is None:
+                    with changed:
+                        changed.wait_for(lambda: not pending or bool(work))
+                        if not pending:
+                            row["state"] = "finished"
+                            publish()
+                            return
+                        if context is not unopened:
+                            index, item = work.popleft()
+                            if not divide_contacts:
+                                row["assigned"] += 1
+                            row["state"] = "working"
+                        else:
+                            row["state"] = "starting"
+                        publish()
+                    if context is unopened:
                         try:
                             context = context_factory(slot)
-                        except BaseException as exc:
-                            crashes += 1
-                            if crashes > self.restart_limit:
-                                with result_lock:
-                                    errors.append(exc)
+                        except (Exception, SystemExit) as exc:
+                            retries += 1
+                            if retries > self.restart_limit:
+                                with changed:
+                                    retire(i, exc)
                                 return
-                            time.sleep(min(2.0 * crashes, 8.0))
-                            continue
+                            time.sleep(min(2 * retries, 8))
+                        continue
                     try:
-                        index, item = work.get_nowait()
-                    except queue.Empty:
-                        break
-                    try:
+                        delay = ready_at - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
                         result = process_item(slot, context, index, item)
-                        with result_lock:
-                            results.append(result)
-                        crashes = 0
-                    except BaseException as exc:
-                        crashes += 1
-                        try:
-                            context_close(slot, context)
-                        except Exception:
-                            pass
-                        context = None
-                        work.put((index, item))
-                        if crashes > self.restart_limit:
-                            with result_lock:
-                                errors.append(exc)
-                            return
-                        time.sleep(min(2.0 * crashes, 8.0))
-                    finally:
-                        work.task_done()
-                    if not work.empty() and self.cooldown_max > 0:
-                        time.sleep(random.uniform(self.cooldown_min, self.cooldown_max))
+                    except BeforeDialError as exc:
+                        with changed:
+                            work.appendleft((index, item))
+                            if not divide_contacts:
+                                row["assigned"] -= 1
+                            retire(i, exc)
+                        return
+                    except (Exception, SystemExit) as exc:
+                        # Unknown dial outcome. Never transfer or immediately retry this number.
+                        with changed:
+                            row["review"] += 1
+                            pending -= 1
+                            errors.append(exc)
+                            retire(i, exc)
+                        return
+                    with changed:
+                        results.append(result)
+                        pending -= 1
+                        row["completed"] += 1
+                        row["state"] = "waiting"
+                        publish()
+                        changed.notify_all()
+                    ready_at = time.monotonic() + random.uniform(self.cooldown_min, self.cooldown_max)
             finally:
-                if context is not None:
-                    context_close(slot, context)
+                if context is not unopened:
+                    try:
+                        context_close(slot, context)
+                    except Exception as exc:
+                        with changed:
+                            errors.append(exc)
 
-        threads = [
-            threading.Thread(
-                target=slot_worker,
-                args=(slot, queues[position % len(queues)]),
-                daemon=True,
-                name=f"DialSlot-{slot.slot_id + 1}",
-            )
-            for position, slot in enumerate(self.slots)
-            if not divide_contacts or not queues[position].empty()
-        ]
+        publish()
+        threads = [threading.Thread(target=worker, args=(i,), daemon=True,
+                                    name=f"DialSlot-{slot.slot_id + 1}")
+                   for i, slot in enumerate(self.slots)]
         for thread in threads:
             thread.start()
         for thread in threads:

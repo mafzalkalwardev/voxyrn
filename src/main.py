@@ -13,7 +13,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from selenium.common.exceptions import WebDriverException
+from typing import Callable
 
 from src.call_log import CallLogger
 from src.call_session import CallSession, CallState
@@ -62,6 +62,7 @@ def _prepare_live_call_audio(
     loopback_device: str,
     capture_device: str,
     profile_name: str,
+    set_windows_devices: bool = True,
 ) -> str:
     """
     Auto-set Windows mic/speaker and Chrome mic prefs before launching Chrome.
@@ -77,7 +78,7 @@ def _prepare_live_call_audio(
         loopback_hint=loopback_device,
         capture_hint=capture_device,
         chrome_profile_dir=profile_dir,
-        set_windows_devices=True,
+        set_windows_devices=set_windows_devices,
         live_listen_enabled=bool(getattr(cfg, "live_listen_enabled", False)),
     )
     if not result.ok:
@@ -328,6 +329,7 @@ def _run_call(
     isolated_diagnostics: bool = False,
     profile_name: str = "",
     from_number: str = "",
+    before_dial: Callable[[str], None] | None = None,
 ) -> str | None:
     phone = contact["phone"]
     name = contact["name"]
@@ -523,6 +525,8 @@ def _run_call(
         if isinstance(line_route, dict) or bridge is not None else nullcontext()
     )
     with capture_context as answer_audio:
+        if before_dial:
+            before_dial(phone)
         dialed = browser.dial_number(phone, connect_timeout=call_timeout)
         if dialed:
             publish_live_call(
@@ -1678,6 +1682,7 @@ def _run_safe_test(args: argparse.Namespace, cfg: "Config") -> None:
     callback_number = args.callback_number or cfg.callback_number or callback_number_for_profile(profile_name)
     agent_name      = args.agent_name or cfg.agent_name
     company_name    = args.company_name or cfg.company_name
+    _validate_live_identity(agent_name, company_name)
     company_context = args.company_context or cfg.company_context
     company_website = cfg.company_website
     from src.indus_campaign import OBJECTIVE as _INDUS_OBJECTIVE, OFFER as _INDUS_OFFER
@@ -1804,10 +1809,22 @@ def _run_parallel_live_batch(
     use_browser_audio: bool = False,
 ) -> None:
     """Run the Auto Dialer fixed-slot queue with one browser/audio route per slot."""
-    from src.batch_progress import mark_completed
-    from src.parallel_dialer import ParallelDialer
+    from src.batch_progress import mark_completed, mark_dialing, publish_lines
+    from src.parallel_dialer import BeforeDialError, ParallelDialer
 
     holder_lock = threading.Lock()
+    routes = {}
+
+    def verify_route(slot, browser):
+        if use_browser_audio:
+            bridge = _browser_audio_bridge(browser)
+            if bridge is None or bridge.profile.casefold() != slot.profile_name.casefold():
+                raise RuntimeError("Missing or mismatched Chrome audio bridge")
+            browser.verify_line_microphone()
+        else:
+            cable_output = slot.loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
+            if not browser.ensure_microphone_device(cable_output):
+                raise RuntimeError("Unable to verify the assigned microphone")
 
     def context_factory(slot):
         logger.info(
@@ -1826,8 +1843,13 @@ def _run_parallel_live_batch(
                 raise RuntimeError(f"[Slot {slot.slot_id + 1}] loopback device not found: {slot.loopback_device}")
             slot_capture = _prepare_live_call_audio(
                 cfg, loopback_device=slot.loopback_device, capture_device=slot.capture_device,
-                profile_name=slot.profile_name,
+                profile_name=slot.profile_name, set_windows_devices=False,
             )
+            with holder_lock:
+                for other, (output, capture) in routes.items():
+                    if other != slot.slot_id and (output == loopback_index or capture == slot_capture.casefold()):
+                        raise RuntimeError("Resolved audio device already assigned to another line")
+                routes[slot.slot_id] = (loopback_index, slot_capture.casefold())
         browser = GoogleVoiceBrowser(
             profile_name=slot.profile_name,
             headless=args.headless,
@@ -1838,47 +1860,54 @@ def _run_parallel_live_batch(
         )
         with holder_lock:
             browser_holder.append(browser)
-        browser.launch()
-        if not browser.is_logged_in():
-            from src.gv_accounts import load_accounts
-            account = next(
-                (
-                    row for row in load_accounts(include_password=True)
-                    if row["profile_name"].casefold() == slot.profile_name.casefold()
-                ),
-                {},
-            )
-            logger.warning(
-                "[Slot %d] Google Voice login required for %s",
-                slot.slot_id + 1,
-                account.get("email") or slot.profile_name,
-            )
-            status = browser.ensure_logged_in(
-                str(account.get("email") or ""),
-                str(account.get("password") or ""),
-                timeout=300,
-            )
-            if status != "ready":
-                raise RuntimeError(
-                    f"[Slot {slot.slot_id + 1}] login did not complete: {status}"
+        try:
+            browser.launch()
+            if not browser.is_logged_in():
+                from src.gv_accounts import load_accounts
+                account = next(
+                    (
+                        row for row in load_accounts(include_password=True)
+                        if row["profile_name"].casefold() == slot.profile_name.casefold()
+                    ),
+                    {},
                 )
-        if use_browser_audio:
-            browser.verify_line_microphone()
-        else:
-            cable_output = slot.loopback_device.replace("Input", "Output").replace("INPUT", "OUTPUT")
-            browser.ensure_microphone_device(cable_output)
-        return {
-            "browser": browser,
-            "ai": GroqAgent(api_key=cfg.groq_api_key, model=cfg.llm_model_batch, backend=cfg.llm_backend),
-            "loopback_index": loopback_index,
-            "capture_device": slot_capture,
-            "calls_completed": 0,
-        }
+                logger.warning(
+                    "[Slot %d] Google Voice login required for %s",
+                    slot.slot_id + 1,
+                    account.get("email") or slot.profile_name,
+                )
+                status = browser.ensure_logged_in(
+                    str(account.get("email") or ""),
+                    str(account.get("password") or ""),
+                    timeout=300,
+                )
+                if status != "ready":
+                    raise RuntimeError(
+                        f"[Slot {slot.slot_id + 1}] login did not complete: {status}"
+                    )
+            verify_route(slot, browser)
+            return {
+                "browser": browser,
+                "ai": GroqAgent(api_key=cfg.groq_api_key, model=cfg.llm_model_batch, backend=cfg.llm_backend),
+                "loopback_index": loopback_index,
+                "capture_device": slot_capture,
+                "calls_completed": 0,
+            }
+        except BaseException:
+            context_close(slot, {"browser": browser})
+            raise
 
     def process_item(slot, context, index, contact):
         browser = context["browser"]
-        if not browser.is_logged_in():
-            raise RuntimeError(f"[Slot {slot.slot_id + 1}] Google Voice login required")
+        try:
+            if context.pop("restart", False):
+                browser.close()
+                browser.launch()
+                verify_route(slot, browser)
+            if not browser.is_logged_in():
+                raise RuntimeError("Google Voice login required")
+        except Exception as exc:
+            raise BeforeDialError(str(exc)) from exc
         logger.info(
             "[Slot %d:%s] Assigned contact %d: %s",
             slot.slot_id + 1,
@@ -1889,17 +1918,17 @@ def _run_parallel_live_batch(
         from src.account_pacing import PACER
 
         allowed, reason = PACER.allow(slot.account_id or slot.profile_name)
-        if not allowed:
+        while not allowed:
             logger.info("[Slot %d] pacing hold: %s", slot.slot_id + 1, reason)
-            time.sleep(PACER.min_gap_s())
-        PACER.mark(slot.account_id or slot.profile_name)
+            time.sleep(max(1, min(30, PACER.min_gap_s())))
+            allowed, reason = PACER.allow(slot.account_id or slot.profile_name)
         kwargs = dict(shared_call_kwargs)
         kwargs.update(
             loopback_device=slot.loopback_device,
             loopback_device_index=context["loopback_index"],
             loopback_available=True,
             capture_device=context["capture_device"],
-            isolated_diagnostics=use_browser_audio,
+            isolated_diagnostics=True,
         )
         from src.gv_accounts import callback_number_for_profile
 
@@ -1907,43 +1936,30 @@ def _run_parallel_live_batch(
         kwargs["from_number"] = callback_number_for_profile(slot.profile_name)
         if use_browser_audio and not (args.callback_number or cfg.callback_number):
             kwargs["callback_number"] = kwargs["from_number"]
-        completed_phone = None
-        for attempt in range(2):
-            try:
-                completed_phone = _run_call(
-                    contact,
-                    index,
-                    browser,
-                    context["ai"],
-                    call_logger,
-                    logger,
-                    script_dir,
-                    voicemail_dir,
-                    **kwargs,
-                )
-                break
-            except WebDriverException as exc:
-                logger.error(
-                    "[Slot %d] Chrome/WebDriver error for contact %d (attempt %d/2): %s",
-                    slot.slot_id + 1,
-                    index,
-                    attempt + 1,
-                    exc,
-                )
-                if attempt == 0 and browser.recover_session():
-                    continue
-                break
+        attempted = False
+
+        def claim(phone):
+            nonlocal attempted
+            mark_dialing(fingerprint, phone)
+            attempted = True
+            PACER.mark(slot.account_id or slot.profile_name)
+
+        try:
+            completed_phone = _run_call(
+                contact, index, browser, context["ai"], call_logger, logger,
+                script_dir, voicemail_dir, before_dial=claim, **kwargs,
+            )
+        except (Exception, SystemExit) as exc:
+            if not attempted:
+                raise BeforeDialError(str(exc)) from exc
+            raise
 
         if completed_phone:
             mark_completed(fingerprint, completed_phone, index)
             context["calls_completed"] += 1
             restart_every = int(cfg.chrome_restart_every_n_calls)
             if restart_every > 0 and context["calls_completed"] % restart_every == 0:
-                logger.info("[Slot %d] Restarting Chrome after %d calls", slot.slot_id + 1, restart_every)
-                browser.close()
-                browser.launch()
-                if not browser.is_logged_in() and not browser.wait_for_manual_login(timeout=120):
-                    raise RuntimeError(f"[Slot {slot.slot_id + 1}] re-login timed out")
+                context["restart"] = True
         return completed_phone
 
     def context_close(slot, context):
@@ -1966,6 +1982,7 @@ def _run_parallel_live_batch(
     scheduler.run(
         indexed_contacts,
         divide_contacts=cfg.divide_contacts,
+        on_progress=publish_lines,
         context_factory=context_factory,
         process_item=process_item,
         context_close=context_close,
@@ -2024,6 +2041,13 @@ def main() -> None:
         _run_safe_test(args, cfg)
         return
 
+    from src.batch_progress import live_batch_lock
+
+    with live_batch_lock() if not args.dry_run or args.reset_batch_progress else nullcontext():
+        _run_batch(args, cfg, explicit_browser_profiles)
+
+
+def _run_batch(args, cfg, explicit_browser_profiles):
     cfg.validate()
     logger = setup_logger()
     logger.info("Chrome headless=%s (Google Voice live dials)", args.headless)
@@ -2072,6 +2096,8 @@ def main() -> None:
         contacts_fingerprint,
         filter_contacts,
         mark_completed,
+        mark_dialing,
+        unique_contacts,
         reset_progress,
     )
 
@@ -2086,7 +2112,7 @@ def main() -> None:
         logger.info("Cleared batch progress for %s", contact_path)
 
     contacts = filter_contacts(
-        all_contacts[: args.limit],
+        unique_contacts(all_contacts)[: args.limit],
         fingerprint,
         resume=not args.no_resume,
     )
@@ -2123,8 +2149,7 @@ def main() -> None:
             )
     if not contacts:
         raise SystemExit(
-            "No contacts left to dial — all numbers in this list were completed. "
-            "Use --no-resume or --reset-batch-progress to dial again."
+            "No eligible contacts remain. Check filters, completed calls and interrupted calls awaiting review."
         )
     logger.info(
         "Loaded %d contacts (%d in batch after resume filter), limit=%d",
@@ -2141,8 +2166,7 @@ def main() -> None:
     script_dir.mkdir(parents=True, exist_ok=True)
     voicemail_dir.mkdir(parents=True, exist_ok=True)
 
-    # One Google Voice account, one live call. Host headroom is logged and is
-    # not used to open a second line.
+    # Each selected browser profile owns one account and one audio bridge.
     from src.capacity import capacity_report, google_voice_concurrent_calls
     from src.gv_accounts import callback_number_for_profile, load_accounts
     enabled_accounts = [row for row in load_accounts(include_password=True) if row.get("enabled")]
@@ -2363,7 +2387,7 @@ def main() -> None:
             primary_loopback=loopback_device,
             primary_capture=capture_device,
             parallel_profiles=(browser_slots or parallel_profiles(requested_slots)) if requested_slots > 1 else [],
-            allow_shared_audio_routes=cfg.allow_shared_audio_routes,
+            allow_shared_audio_routes=False,
         )
     except ValueError as exc:
         raise SystemExit(f"Parallel calling configuration error: {exc}") from exc
@@ -2453,34 +2477,10 @@ def main() -> None:
                 rotate_logs_if_needed()
             if not browser.is_logged_in():
                 raise SystemExit("Google Voice login required.")
-            completed_phone: str | None = None
-            for attempt in range(2):
-                try:
-                    completed_phone = _run_call(
-                        contact,
-                        i,
-                        browser,
-                        ai,
-                        call_logger,
-                        logger,
-                        script_dir,
-                        voicemail_dir,
-                        **shared_call_kwargs,
-                    )
-                    break
-                except WebDriverException as exc:
-                    logger.error(
-                        "[%d] Chrome/WebDriver error (attempt %d/2): %s",
-                        i,
-                        attempt + 1,
-                        exc,
-                    )
-                    if attempt == 0 and browser.recover_session():
-                        logger.info("[%d] Browser recovered — retrying contact", i)
-                        continue
-                    logger.error("Stopping call loop — could not recover browser session.")
-                    completed_phone = None
-                    break
+            completed_phone = _run_call(
+                contact, i, browser, ai, call_logger, logger, script_dir, voicemail_dir,
+                before_dial=lambda phone: mark_dialing(fingerprint, phone), **shared_call_kwargs,
+            )
             if completed_phone:
                 mark_completed(fingerprint, completed_phone, i)
                 calls_completed += 1

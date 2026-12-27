@@ -40,7 +40,7 @@
           <input type="text" id="rContacts" value="{{ cfg.contacts_file or 'data/contacts.xlsx' }}" />
         </div>
         <div class="form-group">
-          <label for="rProfile">Google Voice Profile (single run)</label>
+          <label for="rProfile">Primary Google Voice profile</label>
           {% if chrome_lines %}
           <select id="rProfile">
             {% for line in chrome_lines %}
@@ -101,13 +101,35 @@
       </div>
     </div>
 
+    {% if chrome_lines|length > 1 %}
+    <fieldset class="form-group">
+      <legend>Additional profiles for live calls</legend>
+      <p class="field-hint">The primary profile always participates. Select up to seven more.
+        {% if cfg.divide_contacts %}Each line gets an equal share before dialing. Untouched contacts move to other lines if one fails.
+        {% else %}Lines share a queue. Enable contact division in Settings to assign contacts before dialing.{% endif %}</p>
+      {% for line in chrome_lines %}
+      <label class="check-row">
+        <input type="checkbox" name="liveProfile" value="{{ line.profile_name }}" />
+        {{ line.name or line.profile_name }} · {{ line.profile_name }}
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
+    <section id="lineProgress" hidden>
+      <h3>Latest multi-line batch</h3>
+      <p class="field-hint" id="lineUpdated"></p>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Profile</th><th>State</th><th>Assigned</th><th>Completed</th><th>Remaining</th><th>Review</th></tr></thead>
+        <tbody id="lineRows"></tbody>
+      </table></div>
+    </section>
     <!-- Buttons -->
     <div class="run-buttons">
       {% if chrome_lines and local_agent_test_available %}
       <button type="button" class="btn btn-primary run-btn" id="btnLocalTest" onclick="startLocalTest()">Start Local Batch (no dial)</button>
       {% endif %}
       <button class="btn btn-success run-btn" id="btnStart" onclick="confirmAndStart()">
-        ▶ Start Single-Profile Live Run
+        ▶ Start Live Run
       </button>
       <button class="btn btn-amber run-btn" id="btnDryRun" onclick="startDryRun()">
         ⚙ Dry Run (no dial)
@@ -237,6 +259,7 @@
       <li>You are solely responsible for legal compliance and any resulting liability.</li>
     </ul>
     <div class="modal-actions">
+      <p id="liveSummary"></p>
       <button class="btn btn-danger" onclick="doStart()">I Accept &amp; Start</button>
       <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
     </div>
@@ -258,13 +281,55 @@
 
 {% block scripts %}
 <script>
+async function refreshLineProgress() {
+  try {
+    const response = await fetch('/api/run/line-progress', {cache: 'no-store'});
+    if (!response.ok) return;
+    const {lines, updated} = await response.json();
+    document.getElementById('lineProgress').hidden = !lines.length;
+    if (!lines.length) return;
+    document.getElementById('lineUpdated').textContent = 'Updated ' + new Date(updated).toLocaleString()
+      + ' · Remaining includes active calls. Interrupted calls are held for review.';
+    const body = document.getElementById('lineRows');
+    body.replaceChildren();
+    for (const line of lines) {
+      const tr = body.insertRow();
+      for (const key of ['profile', 'state', 'assigned', 'completed', 'remaining', 'review']) {
+        tr.insertCell().textContent = line[key];
+      }
+    }
+  } catch (error) {
+    console.warn('Line progress unavailable', error);
+  }
+}
+refreshLineProgress();
+setInterval(refreshLineProgress, 3000);
+
 let sseSource = null;
 let logIndex = 0;
 let localStarting = false;
 let localRunId = '';
 
+function syncPrimaryProfile() {
+  const primary = document.getElementById('rProfile').value;
+  for (const box of document.querySelectorAll('[name="liveProfile"]')) {
+    box.disabled = box.value === primary;
+    if (box.disabled) box.checked = false;
+    box.closest('label').hidden = box.disabled;
+  }
+}
+document.getElementById('rProfile').addEventListener('change', syncPrimaryProfile);
+syncPrimaryProfile();
+
+function selectedLines() {
+  const primary = document.getElementById('rProfile').value;
+  return [...new Set([primary, ...Array.from(document.querySelectorAll('[name="liveProfile"]:checked'), el => el.value)])];
+}
+
 function buildParams(dryRun) {
+  const profiles = selectedLines();
   return {
+    live_profiles: !dryRun && profiles.length > 1 ? profiles : [],
     contacts_file: document.getElementById('rContacts').value,
     profile_name:  document.getElementById('rProfile').value,
     limit:         parseInt(document.getElementById('rLimit').value) || 10,
@@ -292,6 +357,9 @@ function buildSingleParams() {
 }
 
 function confirmAndStart() {
+  const profiles = selectedLines();
+  if (profiles.length > 8) return showStartError('Select up to eight live profiles.');
+  document.getElementById('liveSummary').textContent = 'Live profiles · ' + profiles.join(', ');
   document.getElementById('complianceModal').style.display = 'flex';
 }
 

@@ -1,5 +1,6 @@
 {
   "contacts_file": "data/contacts.xlsx",
+  "divide_contacts": true,
   "profile_name": "sales_profile",
   "callback_number": "",
   "agent_name": "Agent",

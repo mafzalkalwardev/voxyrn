@@ -59,7 +59,7 @@ _DEFAULTS = {
     "call_cooldown_seconds": 10.0,        # pause between live calls
     "n_slots": 1,
     "max_concurrent_dials": 5,
-    "divide_contacts": False,
+    "divide_contacts": True,
     "force_requested_slots": False,
     "allow_shared_audio_routes": False,
     "parallel_profiles": [],
