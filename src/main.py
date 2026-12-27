@@ -503,10 +503,14 @@ def _run_call(
             )
             shared_stt.warm()
         if realtime_config.llm_backend == "local" and not os.getenv("LLAMA_SERVER_URL", "").strip():
-            from src.local_llm import get_llama
+            from src.conversation_agent import ConversationAgent
 
             try:
-                get_llama()
+                ConversationAgent(
+                    api_key="", backend="local", live=True, agent_name=agent_name,
+                    company_name=company_name, company_context=company_context,
+                    company_website=company_website, callback_number=callback_number, contact_name=name,
+                ).warm_live_prompt()
             except Exception as exc:
                 logger.warning("[%d] Could not warm local reply model: %s", index, exc)
 
@@ -1811,7 +1815,9 @@ def _run_parallel_live_batch(
     """Run the Auto Dialer fixed-slot queue with one browser/audio route per slot."""
     from src.batch_progress import mark_completed, mark_dialing, publish_lines
     from src.parallel_dialer import BeforeDialError, ParallelDialer
+    from src.live_capacity import CapacityHold, LiveCapacity
 
+    capacity = LiveCapacity(len(slots), local_model=cfg.llm_backend == "local")
     holder_lock = threading.Lock()
     routes = {}
 
@@ -1940,6 +1946,7 @@ def _run_parallel_live_batch(
 
         def claim(phone):
             nonlocal attempted
+            capacity.before_dial()
             mark_dialing(fingerprint, phone)
             attempted = True
             PACER.mark(slot.account_id or slot.profile_name)
@@ -1949,6 +1956,8 @@ def _run_parallel_live_batch(
                 contact, index, browser, context["ai"], call_logger, logger,
                 script_dir, voicemail_dir, before_dial=claim, **kwargs,
             )
+        except CapacityHold:
+            raise
         except (Exception, SystemExit) as exc:
             if not attempted:
                 raise BeforeDialError(str(exc)) from exc
@@ -1982,6 +1991,7 @@ def _run_parallel_live_batch(
     scheduler.run(
         indexed_contacts,
         divide_contacts=cfg.divide_contacts,
+        capacity=capacity,
         on_progress=publish_lines,
         context_factory=context_factory,
         process_item=process_item,

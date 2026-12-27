@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from src.system_profile import effective_requested_slots
+from src.live_capacity import CapacityHold, LiveCapacity
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class ParallelDialer:
         items: Iterable[tuple[int, Any]],
         *,
         divide_contacts: bool = False,
+        capacity: LiveCapacity | None = None,
         on_progress: Callable[[list[dict]], None] | None = None,
         context_factory: Callable[[ParallelSlotConfig], Any],
         process_item: Callable[[ParallelSlotConfig, Any, int, Any], Any],
@@ -140,7 +142,8 @@ class ParallelDialer:
         def publish():
             if on_progress:
                 try:
-                    on_progress([dict(row, remaining=row["assigned"] - row["completed"] - row["review"])
+                    status = capacity.snapshot() if capacity else None
+                    on_progress([dict(row, capacity=status, remaining=row["assigned"] - row["completed"] - row["review"])
                                  for row in rows])
                 except Exception as exc:
                     log.warning("Could not publish line counts: %s", exc)
@@ -170,8 +173,24 @@ class ParallelDialer:
             context = unopened
             retries = 0
             ready_at = 0.0
+
+            def close():
+                nonlocal context
+                try:
+                    if context is not unopened:
+                        context_close(slot, context)
+                except Exception as exc:
+                    with changed:
+                        errors.append(exc)
+                finally:
+                    context = unopened
+                    if capacity:
+                        capacity.release(i)
+
             try:
                 while True:
+                    if capacity and context is not unopened and not work:
+                        close()
                     with changed:
                         changed.wait_for(lambda: not pending or bool(work))
                         if not pending:
@@ -184,12 +203,18 @@ class ParallelDialer:
                                 row["assigned"] += 1
                             row["state"] = "working"
                         else:
+                            if capacity and not capacity.reserve(i):
+                                row["state"] = "waiting for capacity"
+                                publish()
+                                changed.wait(timeout=1)
+                                continue
                             row["state"] = "starting"
                         publish()
                     if context is unopened:
                         try:
                             context = context_factory(slot)
                         except (Exception, SystemExit) as exc:
+                            close()
                             retries += 1
                             if retries > self.restart_limit:
                                 with changed:
@@ -202,6 +227,16 @@ class ParallelDialer:
                         if delay > 0:
                             time.sleep(delay)
                         result = process_item(slot, context, index, item)
+                    except CapacityHold:
+                        close()
+                        with changed:
+                            work.appendleft((index, item))
+                            if not divide_contacts:
+                                row["assigned"] -= 1
+                            row["state"] = "waiting for capacity"
+                            publish()
+                            changed.notify_all()
+                        continue
                     except BeforeDialError as exc:
                         with changed:
                             work.appendleft((index, item))
@@ -226,12 +261,7 @@ class ParallelDialer:
                         changed.notify_all()
                     ready_at = time.monotonic() + random.uniform(self.cooldown_min, self.cooldown_max)
             finally:
-                if context is not unopened:
-                    try:
-                        context_close(slot, context)
-                    except Exception as exc:
-                        with changed:
-                            errors.append(exc)
+                close()
 
         publish()
         threads = [threading.Thread(target=worker, args=(i,), daemon=True,
@@ -241,6 +271,8 @@ class ParallelDialer:
             thread.start()
         for thread in threads:
             thread.join()
+        if capacity:
+            publish()
         if errors:
             raise RuntimeError(f"Parallel dialer worker failed: {errors[0]}") from errors[0]
         return results

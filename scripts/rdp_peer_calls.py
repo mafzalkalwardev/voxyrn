@@ -102,7 +102,7 @@ def play_and_receive(sender, receiver, clip: Path, recording: Path, stt: LocalWh
 
 def check_realtime_reply(a, b, number, prompt, expected, reply, output, stt, config, *,
                          review_reply=True, check_capture=False, push_caller_capture=False, before_prompt=None,
-                         reply_verifier=None) -> dict:
+                         reply_verifier=None, conversation_agent=None) -> dict:
     class TestAgent:
         def respond_to(self, text):
             matched = expected(text) if callable(expected) else expected in text.casefold()
@@ -118,9 +118,17 @@ def check_realtime_reply(a, b, number, prompt, expected, reply, output, stt, con
                         piper_model_path=config.piper_model_path, piper_length_scale=config.piper_length_scale,
                         piper_noise_scale=config.piper_noise_scale, piper_noise_w_scale=config.piper_noise_w_scale,
                         audio_output=a.browser_audio.play)
+    vad = None
+    if conversation_agent is not None:
+        from src.vad import VADConfig
+        vad = VADConfig(speech_threshold=config.vad_threshold,
+                        silence_trigger_frames=config.vad_silence_frames,
+                        speech_trigger_frames=config.vad_speech_frames,
+                        short_utterance_silence_frames=14)
     loop = ConversationLoop(
         capture_device_hint=f"browser:{a.profile_dir.name}", capture_factory=a.browser_audio.capture,
-        tts=voice, agent=TestAgent(), stt=stt, use_thinking_fillers=False, stream_llm_replies=False,
+        vad_config=vad,
+        tts=voice, agent=conversation_agent or TestAgent(), stt=stt, use_thinking_fillers=False, stream_llm_replies=False,
         recording_path=output / "agent.wav", diagnostics_path=output / "diagnostics.json",
         silence_does_not_end_call=True,
     )

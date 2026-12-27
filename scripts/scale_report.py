@@ -12,7 +12,8 @@ from statistics import mean, median
 def _full_prompt_matches(row):
     """The routing verifier checks the number and item, not the surrounding words."""
     words = " ".join(re.findall(r"[a-z0-9]+", row.get("input_stt", "").casefold()))
-    return bool(row.get("verified") and re.fullmatch(r"i have \w+ \w+ to discuss", words))
+    return bool(row.get("verified") and re.fullmatch(
+        r"(?:i have \w+ \w+ to discuss|can you confirm my order for \w+ \w+)", words))
 
 
 def summarize(results, host):
@@ -33,6 +34,8 @@ def summarize(results, host):
 
     return {
         "agent_mode": "tabs" if host.get("shared_test_agents") else "profiles",
+        "conversation_agent": bool(host.get("conversation_agent")),
+        "model_fallbacks": sum(bool(r.get("model_fallback")) for r in results),
         "turn_stagger_ms": host.get("turn_stagger_ms", 0),
         "exchanges": len(results),
         "verified": verified,

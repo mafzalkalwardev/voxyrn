@@ -117,6 +117,7 @@
     {% endif %}
     <section id="lineProgress" hidden>
       <h3>Latest multi-line batch</h3>
+      <p class="field-hint" id="lineCapacity"></p>
       <p class="field-hint" id="lineUpdated"></p>
       <div class="table-wrap"><table class="data-table">
         <thead><tr><th>Profile</th><th>State</th><th>Assigned</th><th>Completed</th><th>Remaining</th><th>Review</th></tr></thead>
@@ -291,6 +292,12 @@ async function refreshLineProgress() {
     document.getElementById('lineUpdated').textContent = 'Updated ' + new Date(updated).toLocaleString()
       + ' · Remaining includes active calls. Interrupted calls are held for review.';
     const body = document.getElementById('lineRows');
+    const stats = lines[0].capacity;
+    document.getElementById('lineCapacity').textContent = stats
+      ? 'Browser slots reserved ' + stats.open + ' · Current limit ' + stats.limit
+        + ' · Host CPU ' + stats.cpu + '% · Available RAM ' + stats.available_mib + ' MiB'
+        + (stats.model_busy ? ' · Waiting for local model recovery' : '')
+      : '';
     body.replaceChildren();
     for (const line of lines) {
       const tr = body.insertRow();

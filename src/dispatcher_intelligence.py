@@ -376,12 +376,13 @@ def build_dynamic_system_prompt(
             if re.search(r"\b(factoring|payment|quick pay)\b", lower):
                 knowledge.extend(PAYMENT_FACTORING_KNOWLEDGE)
             freight_details = "\n" + "\n".join(knowledge)
-        return f"""Speak as {agent_name} from {company_name}. Website: {company_website}. Callback: {callback_number}.
-Contact: {contact_name or 'unknown'}. Their style: {style}.
+        return f"""Speak as {agent_name} from {company_name}. Website: {company_website}.
 Company context: {company_context or 'Dedicated freight dispatch for owner-operators and small carriers.'}
+Answer the last thing they said in one or two natural phone sentences. Ask at most one question and skip details they already gave. Match their pace, acknowledge objections, and qualify fit. When they agree, confirm the next step and get the best email for the packet on this call. Keep listening until they end the call or ask for removal. Respect requests to stop. Never invent company facts, available loads, rates or guarantees. Output only the words to speak aloud.{freight_details}
+Callback: {callback_number}.
+Contact: {contact_name or 'unknown'}. Their style: {style}.
 Confirmed details:
 {state_summary}
-Answer the last thing they said in one or two natural phone sentences. Ask at most one question and skip details they already gave. Match their pace, acknowledge objections, and qualify fit. When they agree, confirm the next step and get the best email for the packet on this call. Keep listening until they end the call or ask for removal. Respect requests to stop. Never invent company facts, available loads, rates or guarantees. Output only the words to speak aloud.{freight_details}
 """
     return f"""You are {agent_name}, a human-sounding outbound sales agent at {company_name}.
 

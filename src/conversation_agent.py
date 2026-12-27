@@ -186,6 +186,13 @@ class ConversationAgent:
     # Public API
     # ------------------------------------------------------------------ #
 
+    def warm_live_prompt(self):
+        if self._backend == "local":
+            from src.llm_queue import warm_live_prompt
+
+            # Most first turns classify as neutral. Only the warmup uses this guess.
+            warm_live_prompt(self._build_system_prompt(warming=True))
+
     def opening_line(self) -> str:
         """Generate a short, varied greeting that sounds like a real caller."""
         # Varied openers to avoid sounding scripted on repeated calls
@@ -396,7 +403,7 @@ class ConversationAgent:
     def _paraphrase_script(self, prompt: str) -> str:
         return self._raw_complete(prompt, max_tokens=60)
 
-    def _build_system_prompt(self) -> str:
+    def _build_system_prompt(self, *, warming=False) -> str:
         history = getattr(self, "_history", ())
         prompt = build_dynamic_system_prompt(
             agent_name=self.agent_name,
@@ -405,7 +412,7 @@ class ConversationAgent:
             callback_number=self.callback_number,
             company_context=self.company_context,
             contact_name=self.contact_name,
-            state=self.state,
+            state=DispatcherConversationState(carrier_style="neutral") if warming else self.state,
             compact=getattr(self, "_backend", "") == "local",
             latest_utterance=history[-1]["content"] if history else "",
         )
@@ -430,7 +437,7 @@ class ConversationAgent:
             max_tokens = 65
         else:
             max_tokens = 80
-        temperature = 0.55 if self._backend == "local" else (
+        temperature = 0.25 if self._backend == "local" else (
             0.65 if self.state.carrier_style == "skeptical" else 0.75
         )
         try:
@@ -441,7 +448,7 @@ class ConversationAgent:
                 temperature=temperature,
                 # top_p for tighter distribution on short answers
                 top_p=0.92,
-                **({"live_timeout": 1.1} if self._backend == "local" else {}),
+                **({"live_timeout": 1.6} if self._backend == "local" else {}),
             )
             self._llm_failures = 0
             return _clean_spoken_text(resp.choices[0].message.content)

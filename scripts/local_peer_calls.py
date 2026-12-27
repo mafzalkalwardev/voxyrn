@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -136,6 +137,8 @@ def main():
     parser.add_argument('--driver', type=Path, help='Use a matching ChromeDriver already on this machine')
     parser.add_argument('--agent-labels', nargs='+', help='Names for the temporary Chrome agent profiles')
     parser.add_argument('--batch-id', help='Run a saved local workbook assignment')
+    parser.add_argument('--conversation-agent', action='store_true',
+                        help='Use the local conversation agent and model for synthetic order confirmations')
     parser.add_argument('--stt-model', help='Override the configured recognizer for the agent side')
     parser.add_argument('--settle-seconds', type=float, default=0,
                         help='Wait with the connected profiles idle before sending the test prompts')
@@ -166,12 +169,16 @@ def main():
         parser.error('The CPU limit must be greater than zero and at most 100')
     if not 0 <= args.settle_seconds <= 60:
         parser.error('The idle wait must be between zero and 60 seconds')
-    if not 0 <= args.turn_stagger_ms <= 1000:
-        parser.error('The prompt spacing must be between zero and 1000 milliseconds')
+    if not 0 <= args.turn_stagger_ms <= 3000:
+        parser.error('The prompt spacing must be between zero and 3000 milliseconds')
     if args.push_test_callers and args.rtp_test_callers:
         parser.error('Pushed caller recordings require Chrome test callers')
     if args.shared_test_agents and (not args.shared_test_callers or args.batch_id):
         parser.error('Shared agent tabs require shared test callers and synthetic prompts')
+    if args.conversation_agent:
+        from src.script_engine import active_script_id
+        if args.batch_id or active_script_id() or os.getenv("LLAMA_SERVER_URL", "").strip():
+            parser.error("Conversation tests require synthetic prompts, no active script and an in-process model")
     batch = read_batch(args.batch_id) if args.batch_id else None
     if batch and (list(batch['assignments']) != agent_labels or args.stages != [len(agent_labels)] or args.turn_stagger_ms):
         parser.error('Batch stages and profile labels must match the saved assignment')
@@ -194,10 +201,20 @@ def main():
         decoder.warm()
     verifier = LocalWhisperSTT('tiny', retry_count=1)
     verifier.warm()
+    def make_agent():
+        from src.conversation_agent import ConversationAgent
+        return ConversationAgent(
+            api_key="", backend="local", live=True, agent_name="Jo", company_name="Market",
+            company_context="Confirm fruit orders. Repeat only the exact quantity and fruit requested, in one short sentence.",
+        )
+
+    if args.conversation_agent:
+        make_agent().warm_live_prompt()
     clips = []
     for i, (phrase, marker, digit) in enumerate(prompts[:max(args.stages)]):
         for _ in range(4):
-            clip = save_tts_wav(f'I have {phrase} to discuss.', root / f'prompt_{i + 1}.wav', engine='piper')
+            text = f'Can you confirm my order for {phrase}?' if args.conversation_agent else f'I have {phrase} to discuss.'
+            clip = save_tts_wav(text, root / f'prompt_{i + 1}.wav', engine='piper')
             samples, rate = sf.read(clip, dtype='float32')
             if expected_phrase(phrase, marker, digit).search(verifier.transcribe(samples, samplerate=rate)):
                 clips.append(clip)
@@ -275,11 +292,15 @@ def main():
 
                 def record_one(i, directory):
                     phrase, expected, digit = prompts[i]
+                    agent = make_agent() if args.conversation_agent else None
                     result = check_realtime_reply(*pairs[i], '', clips[i], expected_phrase(phrase, expected, digit).search,
                                                   f'Yes, I heard {phrase} clearly.', directory, decoders[i], config,
-                                                  review_reply=False, check_capture=True,
+                                                  review_reply=False, check_capture=True, conversation_agent=agent,
                                                   push_caller_capture=args.push_test_callers,
                                                   before_prompt=(lambda: wait_for_prompt(i)) if not batch else None)
+                    if agent:
+                        result["model_fallback"] = bool(agent._llm_failures)
+                        result["agent_text"] = agent._history[-1]["content"] if agent._history else ""
                     result['profiles'] = [line.profile_dir.name for line in pairs[i]]
                     return result
 
@@ -354,6 +375,7 @@ def main():
                 stage_cpu = [value for _, value in cpu]
                 (stage / 'host_metrics.json').write_text(
                     json.dumps({'stt_model': model, 'shared_test_callers': args.shared_test_callers,
+                                'conversation_agent': args.conversation_agent,
                                 'shared_test_agents': args.shared_test_agents,
                                 'available_mib_after_exchange': psutil.virtual_memory().available // 2**20,
                                 'settle_seconds': args.settle_seconds,

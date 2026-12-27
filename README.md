@@ -749,6 +749,16 @@ The dialer removes repeated phone numbers before assignment. If a line fails, he
 
 New realtime WAV recordings store inbound audio on the left and synthesized agent audio on the right. The outgoing channel cannot confirm what reached the remote phone. Use an authorized test endpoint to verify delivery and end-to-end latency.
 
+### Adaptive capacity for parallel live runs
+
+The Run page shows the last sampled CPU load, available RAM, reserved profiles and current limit. The dialer starts with up to two browser slots. It adds one slot after eight seconds of sustained headroom with CPU under 70% and enough free memory for another browser. The selected profiles remain the upper bound. A profile waiting for capacity keeps its assigned contacts.
+
+- Launches are at least one second apart and require 1 GiB of free memory plus the estimated 500 MiB per profile. New dials start at least two seconds apart with the local model or one second apart with a cloud model. CPU at 70% or free memory under 1.5 GiB adds one second. Account pacing and cooldowns still apply.
+- At 80% CPU or under 1.25 GiB available, the dialer lowers the slot limit. At 90% CPU or under 1 GiB, it pauses new dials. After a local model timeout or busy response, it holds starts for 15 seconds. Recovery requires CPU below 80%, at least 1.25 GiB available and no active model hold.
+- Active calls finish normally. If a hold occurs during preparation, the browser closes and the untouched contact stays on the same line. The scheduler retries automatically when resources allow. Spacing dial attempts cannot guarantee that callers will answer or speak at different times.
+
+With speech caching enabled, identical Piper phrases can reuse synthesized audio across calls with the same voice and settings. Playback and cancellation remain independent. The cache stays in process memory, with up to four voice configurations and up to 128 entries or 16 MiB per configuration.
+
 ## Recording quality
 
 Open **Recordings** and use **Review** to filter the 500 most recent recordings. Select a score for its deductions, transcript and audio. The score starts at 100 and stops at zero. It prioritizes calls for human review. It does not change the saved outcome, schedule a callback or prove that the agent understood the caller.
@@ -774,6 +784,8 @@ python -m scripts.scale_report logs/local_peer_calls/<first-run> logs/local_peer
 Replace the two run directory names with the timestamped folders printed by the tests. Use `--driver` to supply a local ChromeDriver. Omit `--shared-test-agents` for a separate temporary Chrome profile per agent. Shared tabs use separate WebRTC connections and audio bridges but cannot establish memory capacity for separate browsers. Omit `--turn-stagger-ms` for simultaneous prompts.
 
 Each caller sends a unique number and item. The real recognizer and voice engine handle the exchange. A deterministic test agent replies with the phrase it recognizes. A separate recognizer checks the returned audio. The test looks for the expected phrase and any other line's item in both directions. It cannot rule out quiet leakage or measure free-form language model performance.
+
+For an end-to-end local model check, run `python -m scripts.local_peer_calls --conversation-agent --stages 2 5 --shared-test-callers --push-test-callers --turn-stagger-ms 2000 --settle-seconds 2`. Each temporary agent profile receives a synthetic order question. The production conversation agent generates a response using the installed GGUF model. This mode requires no active script, no saved contact batch and no external model server. It measures one turn per profile and bypasses the live dialer scheduler.
 
 The latency target requires every exchange to be verified with its first audible response under two seconds from the nominal end of the prompt. Missing replies fail that target. The harness halts escalation on a verification failure or when average exchange CPU reaches 90% by default. If the exchange is too short for CPU samples, it uses the stage average. Host CPU includes unrelated workloads. Do not treat a short run as a production capacity guarantee.
 

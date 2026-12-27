@@ -1,5 +1,23 @@
 # Local WebRTC load test, 27 December 2026
 
+## Follow-up with the local conversation model
+
+The second test series used independent temporary agent profiles, separate WebRTC connections, the production conversation agent, local Qwen 2.5 1.5B, Zipformer, Piper and a separate Whisper decoder. Each simulated caller asked for a different fruit order confirmation. The tests used one turn per profile and no external phone numbers. They exercised the model and audio pipeline independently of the batch scheduler.
+
+| Profiles | Prompt spacing | Verified | Verified under 2 s | Fallbacks | Slowest reply |
+|---:|---:|---:|---:|---:|---:|
+| 1 | Single | 1/1 | 1/1 | 0 | 1.65 s |
+| 2 | 1 s | 2/2 | 1/2 | 0 | 2.16 s |
+| 5 | 1 s | 3/5 | 1/5 | 2 | 2.34 s |
+| 2 | 2 s | 2/2 | 1/2 | 0 | 2.28 s |
+| 5 | 2 s | 5/5 | 4/5 | 0 | 2.16 s |
+
+At one-second spacing, two of the five requests encountered a busy model while host CPU averaged 57.1%. The final run used two-second spacing, the live voice activity settings and a bounded wait for the model. All five replies contained the correct quantities and items. Median latency was 1.77 s and mean host CPU was 53.5%. No capture blocks were reported dropped. The test changed multiple settings, so these observations cannot isolate the effect of spacing. The two-second latency goal remains unmet for some turns.
+
+These measurements support pacing starts and reacting to model contention independently of CPU. Actual callers can still speak at the same time. Before increasing production concurrency, test repeated turns with representative workloads. The local evidence directories for these two runs are `20261227_103059` and `20261227_103309`.
+
+## Earlier test with deterministic replies
+
 **Two separate agent profiles met the reply target under simultaneous prompts.** Five simultaneous prompts saturated the host. With five or ten lines connected and the prompts spaced one second apart, all replies met the target. The ten-line test used shared browsers and deterministic replies. It does not establish production capacity for ten Chrome profiles or simultaneous model requests.
 
 ## Measurements

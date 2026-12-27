@@ -71,9 +71,9 @@ def get_llama(path: str | None = None):
                 "Or set LLM_BACKEND=groq."
             ) from exc
 
-        # Leave cores for Chromium and faster-whisper. LLM_THREADS defaults to 2.
+        # Use a third decoding thread only on hosts with eight or more logical CPUs.
         try:
-            threads = int(os.getenv("LLM_THREADS", "2"))
+            threads = int(os.getenv("LLM_THREADS", "3" if (os.cpu_count() or 2) >= 8 else "2"))
         except ValueError:
             threads = 2
         threads = max(1, min(threads, int(os.cpu_count() or 2)))
@@ -144,9 +144,25 @@ class LocalChatClient:
             return _Completion(content)
 
 
-def complete_local(messages: list, *, max_tokens: int = 80, temperature: float = 0.7) -> str:
+def complete_local(messages: list, *, max_tokens: int = 80, temperature: float = 0.7, deadline=None) -> str:
     """One in-process completion. Callers take the shared slot first."""
     llm = get_llama()
+    if deadline is not None:
+        import time
+        from contextlib import closing
+
+        # Stop consuming tokens after timeout so the next line can use the model.
+        parts = []
+        with closing(llm.create_chat_completion(
+            messages=_fit_messages(list(messages)), max_tokens=max_tokens,
+            temperature=temperature, stream=True,
+        )) as stream:
+            for chunk in stream:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Live reply deadline reached")
+                for choice in chunk.get("choices", []):
+                    parts.append(choice.get("delta", {}).get("content") or "")
+        return "".join(parts).strip()
     result = llm.create_chat_completion(
         messages=_fit_messages(list(messages)),
         max_tokens=max_tokens,

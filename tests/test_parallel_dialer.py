@@ -149,10 +149,16 @@ def test_unavailable_slot_transfers_even_when_other_slot_has_no_contacts():
 
 
 def test_eight_profile_batch_uses_isolated_bridges_and_resumes(tmp_path, monkeypatch):
+    import itertools
     import logging
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from src import main, batch_progress as progress
+    from src.live_capacity import LiveCapacity
+
+    ticks = itertools.count(step=2)
+    gate = LiveCapacity(8, sample=lambda: (20, 8192), clock=lambda: next(ticks))
+    monkeypatch.setattr("src.live_capacity.LiveCapacity", lambda _, **kwargs: gate)
 
     monkeypatch.setattr(progress, "PROGRESS_FILE", tmp_path / "progress.json")
     monkeypatch.setattr(progress, "LINE_STATUS", tmp_path / "lines.json")

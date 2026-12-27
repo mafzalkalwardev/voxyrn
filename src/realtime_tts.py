@@ -20,6 +20,8 @@ Usage:
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from concurrent.futures import Future
 import io
 import json
 import logging
@@ -79,7 +81,7 @@ class RealtimeTTS:
             self._piper_noise_scale = _bounded_float(piper_noise_scale, 0.0, 1.5, "piper_noise_scale")
             self._piper_noise_w_scale = _bounded_float(piper_noise_w_scale, 0.0, 1.5, "piper_noise_w_scale")
             if use_cache:
-                self._piper_phrase_cache = _PiperPhraseCache(
+                self._piper_phrase_cache = _shared_phrase_cache(
                     self._piper_voice,
                     self._piper_length_scale,
                     self._piper_noise_scale,
@@ -285,21 +287,13 @@ class RealtimeTTS:
             if not prepared:
                 logger.info("RealtimeTTS: empty text skipped")
                 return
-            cached = self._piper_phrase_cache.get(prepared) if self._piper_phrase_cache else None
-            if cached is not None:
-                data, rate = cached
-                logger.info("RealtimeTTS: serving Piper phrase from cache (%d chars)", len(prepared))
+            if self._piper_phrase_cache is not None:
+                data, rate = self._piper_phrase_cache.render(prepared)
             else:
-                logger.info("RealtimeTTS: generating speech with Piper (%d chars)", len(prepared))
                 data, rate = _render_piper_phrase(
-                    prepared,
-                    self._piper_voice,
-                    length_scale=self._piper_length_scale,
-                    noise_scale=self._piper_noise_scale,
-                    noise_w_scale=self._piper_noise_w_scale,
+                    prepared, self._piper_voice, length_scale=self._piper_length_scale,
+                    noise_scale=self._piper_noise_scale, noise_w_scale=self._piper_noise_w_scale,
                 )
-                if self._piper_phrase_cache is not None:
-                    self._piper_phrase_cache.store(prepared, data, rate)
             duration = len(data) / float(rate) if rate else 0.0
             logger.info(
                 "RealtimeTTS: audio generated (engine=piper, rate=%d, duration=%.2fs)",
@@ -412,40 +406,64 @@ class _PiperPhraseCache:
         self._length_scale = length_scale
         self._noise_scale = noise_scale
         self._noise_w_scale = noise_w_scale
-        self._items: dict[str, tuple[np.ndarray, int]] = {}
+        self._items = OrderedDict()
+        self._inflight = {}
+        self._size = 0
         self._lock = threading.Lock()
 
-    def get(self, text: str) -> tuple[np.ndarray, int] | None:
-        key = _prepare_piper_text(text).casefold()
-        if not key:
-            return None
+    def render(self, prepared: str):
         with self._lock:
-            item = self._items.get(key)
-        if item is None:
-            return None
-        return item[0].copy(), item[1]
-
-    def store(self, text: str, data: np.ndarray, rate: int) -> None:
-        key = _prepare_piper_text(text).casefold()
-        if not key:
-            return
-        with self._lock:
-            self._items[key] = (np.asarray(data, dtype=np.float32).copy(), int(rate))
+            if prepared in self._items:
+                self._items.move_to_end(prepared)
+                audio, rate = self._items[prepared]
+                return audio.copy(), rate
+            future = self._inflight.get(prepared)
+            producer = future is None
+            if producer:
+                future = self._inflight[prepared] = Future()
+        if not producer:
+            audio, rate = future.result()
+            return audio.copy(), rate
+        try:
+            audio, rate = _render_piper_phrase(
+                prepared, self._voice, length_scale=self._length_scale,
+                noise_scale=self._noise_scale, noise_w_scale=self._noise_w_scale,
+            )
+            with self._lock:
+                self._items[prepared] = (audio, rate)
+                self._size += audio.nbytes
+                while self._size > 16 * 1024 * 1024 or len(self._items) > 128:
+                    _, (old, _) = self._items.popitem(last=False)
+                    self._size -= old.nbytes
+            future.set_result((audio, rate))
+            return audio.copy(), rate
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                self._inflight.pop(prepared, None)
 
     def ensure(self, text: str) -> None:
-        if self.get(text) is not None:
-            return
         prepared = _prepare_piper_text(text)
-        if not prepared:
-            return
-        data, rate = _render_piper_phrase(
-            prepared,
-            self._voice,
-            length_scale=self._length_scale,
-            noise_scale=self._noise_scale,
-            noise_w_scale=self._noise_w_scale,
-        )
-        self.store(prepared, data, rate)
+        if prepared:
+            self.render(prepared)
+
+
+_PHRASE_CACHES = OrderedDict()
+_PHRASE_LOCK = threading.Lock()
+
+
+def _shared_phrase_cache(voice, length_scale, noise_scale, noise_w_scale):
+    # PiperVoice can be unhashable. The cache retains the voice while its id is used.
+    key = (id(voice), length_scale, noise_scale, noise_w_scale)
+    with _PHRASE_LOCK:
+        if key not in _PHRASE_CACHES:
+            _PHRASE_CACHES[key] = _PiperPhraseCache(voice, length_scale, noise_scale, noise_w_scale)
+            if len(_PHRASE_CACHES) > 4:
+                _PHRASE_CACHES.popitem(last=False)
+        _PHRASE_CACHES.move_to_end(key)
+        return _PHRASE_CACHES[key]
 
 
 def piper_voice_paths(model_path: str | Path | None, base: Path | None = None) -> tuple[Path, Path]:
