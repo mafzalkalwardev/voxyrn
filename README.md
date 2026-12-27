@@ -759,6 +759,24 @@ Open **Recordings** and use **Review** to filter the 500 most recent recordings.
 
 The archive saves a local `.quality.json` report alongside each WAV. The web app checks for missing archived reports at startup. Run `python -m src.call_quality` after a batch to recompute all reports, including standalone WAVs. Keep reports private with the call recordings.
 
+## Local WebRTC load test
+
+See the [measured latency and routing results for 1, 2, 5 and 10 lines](docs/WEBRTC_LOAD_TEST.md).
+
+Run the following from the project root with the environment activated. These commands use generated speech and temporary Chrome directories. They never sign into Google Voice or dial a number.
+
+```powershell
+python -m scripts.local_peer_calls --stages 1 2 --shared-test-callers --push-test-callers --settle-seconds 2
+python -m scripts.local_peer_calls --stages 5 10 --shared-test-callers --shared-test-agents --push-test-callers --settle-seconds 3 --turn-stagger-ms 1000
+python -m scripts.scale_report logs/local_peer_calls/<first-run> logs/local_peer_calls/<second-run>
+```
+
+Replace the two run directory names with the timestamped folders printed by the tests. Use `--driver` to supply a local ChromeDriver. Omit `--shared-test-agents` for a separate temporary Chrome profile per agent. Shared tabs use separate WebRTC connections and audio bridges but cannot establish memory capacity for separate browsers. Omit `--turn-stagger-ms` for simultaneous prompts.
+
+Each caller sends a unique number and item. The real recognizer and voice engine handle the exchange. A deterministic test agent replies with the phrase it recognizes. A separate recognizer checks the returned audio. The test looks for the expected phrase and any other line's item in both directions. It cannot rule out quiet leakage or measure free-form language model performance.
+
+The latency target requires every exchange to be verified with its first audible response under two seconds from the nominal end of the prompt. Missing replies fail that target. The harness halts escalation on a verification failure or when average exchange CPU reaches 90% by default. If the exchange is too short for CPU samples, it uses the stage average. Host CPU includes unrelated workloads. Do not treat a short run as a production capacity guarantee.
+
 ## 24/7 Operations
 
 For long-running calling:

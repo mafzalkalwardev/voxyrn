@@ -150,6 +150,8 @@ def main():
                               help='Use headless aiortc endpoints for the test callers')
     parser.add_argument('--push-test-callers', action='store_true',
                         help='Receive caller recordings through Chrome audio events')
+    parser.add_argument('--shared-test-agents', action='store_true',
+                        help='Use separate WebRTC tabs within one temporary agent browser for routing tests')
     args = parser.parse_args()
     agent_labels = args.agent_labels
     if agent_labels and (
@@ -168,6 +170,8 @@ def main():
         parser.error('The prompt spacing must be between zero and 1000 milliseconds')
     if args.push_test_callers and args.rtp_test_callers:
         parser.error('Pushed caller recordings require Chrome test callers')
+    if args.shared_test_agents and (not args.shared_test_callers or args.batch_id):
+        parser.error('Shared agent tabs require shared test callers and synthetic prompts')
     batch = read_batch(args.batch_id) if args.batch_id else None
     if batch and (list(batch['assignments']) != agent_labels or args.stages != [len(agent_labels)] or args.turn_stagger_ms):
         parser.error('Batch stages and profile labels must match the saved assignment')
@@ -208,6 +212,8 @@ def main():
         url = f'http://127.0.0.1:{server.server_port}/'
         caller_driver = (start_chrome(Path(profiles) / 'test_callers', cleanup, args.driver)
                          if args.shared_test_callers else None)
+        agent_driver = (start_chrome(Path(profiles) / 'test_agents', cleanup, args.driver)
+                        if args.shared_test_agents else None)
         caller_loop = None
         if args.rtp_test_callers:
             from scripts.local_rtp_caller import CallerLoop
@@ -223,7 +229,15 @@ def main():
                 for i in range(previous_pairs, count):
                     agent_name = agent_labels[i] if agent_labels else f'local_{2 * i + 1}'
                     paths.extend((Path(profiles) / agent_name, Path(profiles) / f'local_{2 * i + 2}'))
-                if caller_loop is not None:
+                if agent_driver is not None:
+                    for agent_path, caller_path in zip(paths[::2], paths[1::2]):
+                        if psutil.virtual_memory().available < 1024 ** 3:
+                            print('Stopping before the next pair: under 1 GiB of RAM available', flush=True)
+                            return 1
+                        agent = open_line(agent_path, url, cleanup, args.driver, caller_driver=agent_driver)
+                        caller = open_line(caller_path, url, cleanup, args.driver, caller_driver=caller_driver)
+                        lines.extend((agent, caller))
+                elif caller_loop is not None:
                     agents = pool.map(lambda path: open_line(path, url, cleanup, args.driver), paths[::2])
                     for agent, path in zip(agents, paths[1::2]):
                         caller = caller_loop.open(path.name)
@@ -265,7 +279,7 @@ def main():
                                                   f'Yes, I heard {phrase} clearly.', directory, decoders[i], config,
                                                   review_reply=False, check_capture=True,
                                                   push_caller_capture=args.push_test_callers,
-                                                  before_prompt=(lambda: wait_for_prompt(i)) if args.turn_stagger_ms else None)
+                                                  before_prompt=(lambda: wait_for_prompt(i)) if not batch else None)
                     result['profiles'] = [line.profile_dir.name for line in pairs[i]]
                     return result
 
@@ -340,6 +354,8 @@ def main():
                 stage_cpu = [value for _, value in cpu]
                 (stage / 'host_metrics.json').write_text(
                     json.dumps({'stt_model': model, 'shared_test_callers': args.shared_test_callers,
+                                'shared_test_agents': args.shared_test_agents,
+                                'available_mib_after_exchange': psutil.virtual_memory().available // 2**20,
                                 'settle_seconds': args.settle_seconds,
                                 'turn_stagger_ms': args.turn_stagger_ms,
                                 'rtp_test_callers': args.rtp_test_callers,
