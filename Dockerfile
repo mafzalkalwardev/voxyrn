@@ -4,7 +4,7 @@
 
 ARG WITH_LOCAL_LLM=0
 
-FROM rust:1.83 AS rust-builder
+FROM rust:1.101 AS rust-builder
 WORKDIR /build
 COPY rust/ ./
 RUN cargo build --release -p voxyrn-py
